@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Adarsh Park Heights — 3 BHK Type D Viewer</title>
+<style>
+  :root {
+    --toolbar-bg: #1c1f24;
+    --toolbar-fg: #e8e8e8;
+    --toolbar-border: #333a42;
+    --accent: #4a90d9;
+    --touch: 44px;
+    --prov-measured: #3BA55D;
+    --prov-brochure: #E0A526;
+    --prov-derived: #9AA0A6;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: #0e0f11;
+    color: #222;
+  }
+  #app { position: fixed; inset: 0; display: flex; flex-direction: column; }
+
+  /* ---------------- Toolbar ---------------- */
+  #toolbar {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    background: var(--toolbar-bg);
+    color: var(--toolbar-fg);
+    border-bottom: 1px solid var(--toolbar-border);
+    z-index: 10;
+    padding-top: max(6px, env(safe-area-inset-top));
+  }
+  #toolbar button, #toolbar select {
+    min-height: var(--touch);
+    min-width: var(--touch);
+    padding: 6px 12px;
+    font-size: 14px;
+    border-radius: 8px;
+    border: 1px solid var(--toolbar-border);
+    background: #262a30;
+    color: var(--toolbar-fg);
+    cursor: pointer;
+  }
+  #toolbar button:hover, #toolbar select:hover { background: #30353c; }
+  #toolbar button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #toolbar button:focus-visible, #toolbar select:focus-visible { outline: 2px solid var(--accent); }
+
+  .seg-group { display: flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--toolbar-border); }
+  .seg-group button { border-radius: 0; border: none; border-right: 1px solid var(--toolbar-border); }
+  .seg-group button:last-child { border-right: none; }
+
+  #roomSelect { max-width: 200px; }
+
+  .legend { display: flex; gap: 6px; align-items: center; margin-left: auto; flex-wrap: wrap; font-size: 12px; }
+  .legend .chip { display: flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: #262a30; }
+  .legend .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .legend .dot.measured { background: var(--prov-measured); }
+  .legend .dot.brochure { background: var(--prov-brochure); }
+  .legend .dot.derived { background: var(--prov-derived); }
+
+  #toolbar .spacer { flex: 1 1 auto; min-width: 0; }
+
+  @media (max-width: 640px) {
+    .legend { margin-left: 0; order: 10; width: 100%; justify-content: flex-start; }
+    #toolbar .spacer { display: none; }
+  }
+
+  /* ---------------- Views ---------------- */
+  #viewport { position: relative; flex: 1 1 auto; min-height: 0; }
+  #view2d, #view3d {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+  }
+  #view3d { background: #000; }
+  .view-hidden { display: none !important; }
+
+  .placeholder-msg {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: #888; font-size: 16px; text-align: center; padding: 24px;
+    background: #f4f4f2;
+  }
+  #view3d .placeholder-msg { background: #111; color: #aaa; }
+
+  /* ---------------- Help overlay ---------------- */
+  #helpOverlay {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(10, 12, 14, 0.82);
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  #helpOverlay.hidden { display: none; }
+  #helpPanel {
+    background: #1c1f24; color: #e8e8e8;
+    border-radius: 12px; max-width: 560px; width: 100%; max-height: 85vh;
+    overflow-y: auto; padding: 20px 24px; position: relative;
+    border: 1px solid var(--toolbar-border);
+  }
+  #helpPanel h2 { margin-top: 0; font-size: 18px; }
+  #helpPanel h3 { font-size: 14px; color: #bbb; margin: 16px 0 6px; }
+  #helpPanel p, #helpPanel li { font-size: 13px; line-height: 1.5; color: #d6d6d6; }
+  #helpPanel ul { padding-left: 20px; margin: 4px 0; }
+  #helpClose {
+    position: absolute; top: 12px; right: 12px;
+    min-height: 36px; min-width: 36px;
+    background: #262a30; border: 1px solid var(--toolbar-border); border-radius: 8px;
+    color: var(--toolbar-fg); cursor: pointer; font-size: 16px;
+  }
+  .caveat {
+    margin-top: 14px; padding: 10px 12px; border-radius: 8px;
+    background: #2a2210; border: 1px solid #5a4a1a; color: #e8d89a; font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="toolbar" role="toolbar" aria-label="View controls">
+    <div class="seg-group" role="group" aria-label="View mode">
+      <button id="btnView2d" aria-pressed="true" title="2D floor plan">2D Plan</button>
+      <button id="btnView3d" aria-pressed="false" title="First-person 3D walkthrough">3D Walk</button>
+    </div>
+    <button id="btnFurniture" aria-pressed="true" title="Toggle furniture visibility">Furniture</button>
+    <button id="btnDimensions" aria-pressed="true" title="Toggle dimension labels">Dimensions</button>
+    <button id="btnUnits" title="Cycle units: ft-in / inches / mm">Units: ft-in</button>
+    <select id="roomSelect" title="Jump to room">
+      <option value="">Jump to room…</option>
+    </select>
+    <div class="spacer"></div>
+    <div class="legend" aria-label="Dimension provenance legend">
+      <span class="chip"><span class="dot measured"></span>measured</span>
+      <span class="chip"><span class="dot brochure"></span>brochure</span>
+      <span class="chip"><span class="dot derived"></span>derived / inferred / estimated</span>
+    </div>
+    <button id="btnHelp" title="Help">?</button>
+  </div>
+
+  <div id="viewport">
+    <div id="view2d"><div class="placeholder-msg">Loading 2D plan…</div></div>
+    <div id="view3d" class="view-hidden"><div class="placeholder-msg">Loading 3D walkthrough…</div></div>
+  </div>
+</div>
+
+<div id="helpOverlay" class="hidden" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+  <div id="helpPanel">
+    <button id="helpClose" aria-label="Close help">&times;</button>
+    <div id="helpContent"><h2 id="helpTitle">Help</h2><p>Loading…</p></div>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
