@@ -1,0 +1,187 @@
+{
+  "_comment": "Semantic texture/HDRI keys for the APH walkthrough. All assets are CC0, sourced from Poly Haven (polyhaven.com) at 1k resolution. uvRepeatInches is the physical tile/plank size to divide world-unit (inch-based) UVs by, so textures tile at real-world scale instead of stretching across a wall/floor. 'cream' is intentionally procedural (null) -- no CC0 match close enough to a plain cream matte finish was found in the Poly Haven catalog as of this fetch.",
+  "floorTile": {
+    "polyhavenName": "large_floor_tiles_02",
+    "description": "Light-grey vitrified floor tile -- used for living/dining/foyer floors.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/large_floor_tiles_02",
+    "maps": {
+      "diffuse": "textures/large_floor_tiles_02/large_floor_tiles_02_diff_1k.jpg",
+      "normal": "textures/large_floor_tiles_02/large_floor_tiles_02_nor_gl_1k.jpg",
+      "arm": "textures/large_floor_tiles_02/large_floor_tiles_02_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl -- Y+ up, matches three.js default)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 24
+  },
+  "floorWood": {
+    "polyhavenName": "oak_veneer_01",
+    "description": "Light oak laminate plank flooring -- used for bedroom floors.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/oak_veneer_01",
+    "maps": {
+      "diffuse": "textures/oak_veneer_01/oak_veneer_01_diff_1k.jpg",
+      "normal": "textures/oak_veneer_01/oak_veneer_01_nor_gl_1k.jpg",
+      "arm": "textures/oak_veneer_01/oak_veneer_01_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 48
+  },
+  "bathTile": {
+    "polyhavenName": "marble_01",
+    "description": "White marble -- used for bathroom wall/floor tiling.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/marble_01",
+    "maps": {
+      "diffuse": "textures/marble_01/marble_01_diff_1k.jpg",
+      "normal": "textures/marble_01/marble_01_nor_gl_1k.jpg",
+      "arm": "textures/marble_01/marble_01_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 12
+  },
+  "oak": {
+    "polyhavenName": "oak_veneer_01",
+    "description": "Same source file as floorWood, re-tiled at furniture scale (wardrobe/cabinet fronts, study table).",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/oak_veneer_01",
+    "maps": {
+      "diffuse": "textures/oak_veneer_01/oak_veneer_01_diff_1k.jpg",
+      "normal": "textures/oak_veneer_01/oak_veneer_01_nor_gl_1k.jpg",
+      "arm": "textures/oak_veneer_01/oak_veneer_01_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 36
+  },
+  "cream": {
+    "polyhavenName": null,
+    "description": "Procedural flat cream matte material (no texture maps) -- no CC0 Poly Haven source matched a plain cream laminate/paint finish closely enough; render as a plain MeshStandardMaterial with a cream colour and moderate roughness instead of a texture.",
+    "license": null,
+    "sourceUrl": null,
+    "maps": {
+      "diffuse": null,
+      "normal": null,
+      "arm": null
+    },
+    "normalFormat": null,
+    "armChannels": null,
+    "uvRepeatInches": null
+  },
+  "wenge": {
+    "polyhavenName": "walnut_veneer",
+    "description": "Darkest CC0 wood veneer available in the Poly Haven catalog; used as the stand-in for wenge-finish furniture (TV unit, dark wardrobe shutters) since Poly Haven has no 'wenge' asset.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/walnut_veneer",
+    "maps": {
+      "diffuse": "textures/walnut_veneer/walnut_veneer_diff_1k.jpg",
+      "normal": "textures/walnut_veneer/walnut_veneer_nor_gl_1k.jpg",
+      "arm": "textures/walnut_veneer/walnut_veneer_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 36
+  },
+  "walnut": {
+    "polyhavenName": "walnut_veneer",
+    "description": "Dark walnut veneer -- used for the dark wood floor accent (master bedroom feature strip) and dark wood furniture.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/walnut_veneer",
+    "maps": {
+      "diffuse": "textures/walnut_veneer/walnut_veneer_diff_1k.jpg",
+      "normal": "textures/walnut_veneer/walnut_veneer_nor_gl_1k.jpg",
+      "arm": "textures/walnut_veneer/walnut_veneer_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 48
+  },
+  "granite": {
+    "polyhavenName": "granite_tile",
+    "description": "Black/dark granite -- used for kitchen countertop.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/granite_tile",
+    "maps": {
+      "diffuse": "textures/granite_tile/granite_tile_diff_1k.jpg",
+      "normal": "textures/granite_tile/granite_tile_nor_gl_1k.jpg",
+      "arm": "textures/granite_tile/granite_tile_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 24
+  },
+  "marble": {
+    "polyhavenName": "marble_01",
+    "description": "Same source file as bathTile; general-purpose white marble key (e.g. foyer accent, pooja unit).",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/marble_01",
+    "maps": {
+      "diffuse": "textures/marble_01/marble_01_diff_1k.jpg",
+      "normal": "textures/marble_01/marble_01_nor_gl_1k.jpg",
+      "arm": "textures/marble_01/marble_01_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 12
+  },
+  "dado": {
+    "polyhavenName": "square_tiles_02",
+    "description": "Small light square tile -- used for the kitchen dado band above the counter.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/square_tiles_02",
+    "maps": {
+      "diffuse": "textures/square_tiles_02/square_tiles_02_diff_1k.jpg",
+      "normal": "textures/square_tiles_02/square_tiles_02_nor_gl_1k.jpg",
+      "arm": "textures/square_tiles_02/square_tiles_02_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 8
+  },
+  "wallPaint": {
+    "polyhavenName": "plastered_wall_04",
+    "description": "Plastered interior wall surface -- used for all painted interior walls (recolour/tint in-engine per room; this provides the plaster normal/roughness detail only).",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/plastered_wall_04",
+    "maps": {
+      "diffuse": "textures/plastered_wall_04/plastered_wall_04_diff_1k.jpg",
+      "normal": "textures/plastered_wall_04/plastered_wall_04_nor_gl_1k.jpg",
+      "arm": "textures/plastered_wall_04/plastered_wall_04_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 96
+  },
+  "fabric": {
+    "polyhavenName": "fabric_leather_02",
+    "description": "Upholstery fabric/leather -- used for sofa and soft-furniture upholstery.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/fabric_leather_02",
+    "maps": {
+      "diffuse": "textures/fabric_leather_02/fabric_leather_02_diff_1k.jpg",
+      "normal": "textures/fabric_leather_02/fabric_leather_02_nor_gl_1k.jpg",
+      "arm": "textures/fabric_leather_02/fabric_leather_02_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 18
+  },
+  "skyHdr": {
+    "polyhavenName": "kloofendal_48d_partly_cloudy_puresky",
+    "description": "Outdoor partly-cloudy sky HDRI -- used for Day mode environment lighting and visible through the balcony opening.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky",
+    "file": "hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr",
+    "resolution": "1k"
+  },
+  "studioHdr": {
+    "polyhavenName": "studio_small_09",
+    "description": "Neutral indoor studio HDRI -- used for Night mode environment lighting (soft indoor-lamp-like ambient fill without a visible outdoor sky).",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/studio_small_09",
+    "file": "hdri/studio_small_09_1k.hdr",
+    "resolution": "1k"
+  }
+}

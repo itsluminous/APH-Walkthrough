@@ -1,5 +1,5 @@
 // node tools/check-data.mjs — verifies dims > 0, furniture inside its room polygon, wall/opening sanity.
-import { FLAT } from '../flat-data.js';
+import { FLAT } from '../src/data/flat-data.js';
 const f = FLAT, pip = f.helpers.pointInPoly;
 console.log('rooms', f.rooms.length, 'walls', f.walls.length, 'openings', f.openings.length, 'furniture', f.furniture.length);
 let bad = 0;

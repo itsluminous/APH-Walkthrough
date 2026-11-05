@@ -712,8 +712,18 @@ function renderOpenings() {
 function renderFurniture() {
   clear(gFurniture);
   furnNodeData.clear();
-  for (const it of FLAT.furniture) gFurniture.appendChild(renderFurnitureItem(it));
-  gFurniture.style.display = currentState?.furniture ? '' : 'none';
+  const showInterior = currentState?.interior !== false; // default true if the caller hasn't set it
+  const showLoose = currentState?.furniture !== false;
+  for (const it of FLAT.furniture) {
+    // layer:'structure' items (doors, WC/shower/pony-wall fixtures) always render — no toggle for
+    // them, matching the 3D engine and the brief's "'structure' items always on". 'builtin' is
+    // gated by the Interior toggle, 'loose' by the Furniture toggle — independently, per brief #8
+    // ("make plan2d honour the Interior/Furniture layers... filter by item.layer").
+    if (it.layer === 'builtin' && !showInterior) continue;
+    if (it.layer === 'loose' && !showLoose) continue;
+    gFurniture.appendChild(renderFurnitureItem(it));
+  }
+  gFurniture.style.display = '';
 }
 
 // ---------------------------------------------------------------- tooltip
@@ -819,7 +829,7 @@ function onPointerMove(e) {
   } else if (pointers.size === 1 && !dragLast) {
     // hover tooltip (mouse, no button held) — only when not dragging
     const it = furnitureAtClientPoint(e.clientX, e.clientY);
-    if (it && currentState?.furniture) showTooltipFor(it, e.clientX, e.clientY);
+    if (it) showTooltipFor(it, e.clientX, e.clientY);
     else hideTooltip();
   }
 }
@@ -845,7 +855,7 @@ function onPointerLeave(e) {
 function onMouseMoveHover(e) {
   if (pointers.size > 0) return; // dragging handled by pointer events
   const it = furnitureAtClientPoint(e.clientX, e.clientY);
-  if (it && currentState?.furniture) showTooltipFor(it, e.clientX, e.clientY);
+  if (it) showTooltipFor(it, e.clientX, e.clientY);
   else hideTooltip();
 }
 
@@ -872,7 +882,7 @@ function onDblClick(e) {
 function onClick(e) {
   if (e.pointerType === 'touch' || e.detail === 0) {
     const it = furnitureAtClientPoint(e.clientX, e.clientY);
-    if (it && currentState?.furniture) { showTooltipFor(it, e.clientX, e.clientY); return; }
+    if (it) { showTooltipFor(it, e.clientX, e.clientY); return; }
   }
   // tapping empty space dismisses tooltip
   const it = furnitureAtClientPoint(e.clientX, e.clientY);
@@ -992,11 +1002,11 @@ export function update(state) {
   if (!el) return;
   const prev = currentState;
   const roomChanged = prev.room !== state.room;
-  const furnChanged = prev.furniture !== state.furniture;
+  const layersChanged = prev.furniture !== state.furniture || prev.interior !== state.interior;
   currentState = { ...state }; // fresh snapshot for the next diff; see note in init()
 
-  if (furnChanged) gFurniture.style.display = state.furniture ? '' : 'none';
-  if (!state.furniture) hideTooltip();
+  if (layersChanged) renderFurniture();
+  if (!state.furniture && !state.interior) hideTooltip();
 
   // dims/labels are cheap to re-render (small DOM); covers dimensions toggle + unit change
   renderScreenLayer();

@@ -1,10 +1,10 @@
-// app.js — top-level app controller for the APH viewer.
+// main.js — top-level app controller for the APH viewer.
 // Owns UI state, persists it to localStorage, and drives the 2D overlay / 3D walkthrough modules.
-import { FLAT } from './flat-data.js';
-import { init as init2d, update as update2d } from './plan2d.js';
-import { init as init3d, update as update3d } from './walk3d.js';
-import { createMinimap } from './minimap.js';
-import { UNITS, UNIT_LABEL } from './units.js';
+import { FLAT } from './data/flat-data.js';
+import { init as init2d, update as update2d } from './data/plan2d.js';
+import { init as init3d, update as update3d } from './engine/scene.js';
+import { createMinimap } from './data/minimap.js';
+import { UNITS, UNIT_LABEL } from './data/units.js';
 
 const STORAGE_KEY = 'aph-viewer-v2';
 
@@ -12,7 +12,9 @@ const STORAGE_KEY = 'aph-viewer-v2';
 // view:        '3d' | '2d'        — which full-screen surface is active. '3d' always stays mounted;
 //                                   '2d' is a full-screen overlay on top of it (see #view2dOverlay).
 // paused:      boolean            — pause card is showing over the 3D view (true on first load).
-// furniture:   boolean            — show/hide furniture, both views.
+// interior:    boolean            — show/hide built-in furniture (layer:'builtin' + false-ceiling
+//                                   cove), both views. 'structure' items have no toggle (always on).
+// furniture:   boolean            — show/hide loose furniture (layer:'loose'), both views.
 // dimensions:  boolean            — show/hide dimension lines/labels, both views.
 // labels:      boolean            — show/hide room/wall name labels in the 3D view.
 // night:       boolean            — 3D day/night lighting toggle.
@@ -22,6 +24,7 @@ const STORAGE_KEY = 'aph-viewer-v2';
 const DEFAULT_STATE = {
   view: '3d',
   paused: true,
+  interior: true,
   furniture: true,
   dimensions: false,
   labels: false,
@@ -92,12 +95,14 @@ const settingsDetails = document.getElementById('settingsDetails');
 const toggleNight = document.getElementById('toggleNight');
 const toggleDimensions = document.getElementById('toggleDimensions');
 const toggleLabels = document.getElementById('toggleLabels');
+const toggleInterior = document.getElementById('toggleInterior');
 const toggleFurniture = document.getElementById('toggleFurniture');
 const toggleUnits = document.getElementById('toggleUnits');
 const unitsLabel = document.getElementById('unitsLabel');
 
 // 2D overlay toolbar (ids collide with the old toolbar's by design — same semantics, new look)
 const planBtnFurniture = view2dOverlayEl.querySelector('#btnFurniture');
+const planBtnInterior = view2dOverlayEl.querySelector('#btnInterior');
 const planBtnDimensions = view2dOverlayEl.querySelector('#btnDimensions');
 const planBtnUnits = view2dOverlayEl.querySelector('#btnUnits');
 const roomSelect = document.getElementById('roomSelect');
@@ -146,11 +151,13 @@ function syncUI() {
   toggleNight.setAttribute('aria-pressed', String(state.night));
   toggleDimensions.setAttribute('aria-pressed', String(state.dimensions));
   toggleLabels.setAttribute('aria-pressed', String(state.labels));
+  toggleInterior.setAttribute('aria-pressed', String(state.interior));
   toggleFurniture.setAttribute('aria-pressed', String(state.furniture));
   unitsLabel.textContent = `Units: ${UNIT_LABEL[state.unit]}`;
 
   // 2D overlay toolbar toggles (shared state fields)
   planBtnFurniture.setAttribute('aria-pressed', String(state.furniture));
+  planBtnInterior.setAttribute('aria-pressed', String(state.interior));
   planBtnDimensions.setAttribute('aria-pressed', String(state.dimensions));
   planBtnUnits.textContent = `Units: ${UNIT_LABEL[state.unit]}`;
   roomSelect.value = state.room || '';
@@ -187,9 +194,17 @@ function applyState() {
 }
 
 // ---------------------------------------------------------------- pointer lock
+// Per the brief: pointer lock is requested on the renderer's actual WebGL CANVAS (not the
+// container div it's painted into) — scene.js exposes the live renderer at window.__walk3d once
+// init() resolves, so this always targets the real canvas element rather than a wrapper that
+// itself has no pointer-lock-relevant rendering surface.
+function getViewCanvas() {
+  return window.__walk3d?.renderer?.domElement || view3dEl.querySelector('canvas');
+}
 function requestPointerLockOnView3d() {
-  if (view3dEl.requestPointerLock) {
-    try { view3dEl.requestPointerLock(); } catch (e) { /* ignore — not every browser/context allows it */ }
+  const canvas = getViewCanvas();
+  if (canvas?.requestPointerLock) {
+    try { canvas.requestPointerLock(); } catch (e) { /* ignore — not every browser/context allows it; scene.js's own drag-to-look fallback still works */ }
   }
 }
 
@@ -236,15 +251,31 @@ minimapWrapEl.addEventListener('keydown', (e) => {
 
 // Clicking directly on the (blurred) 3D canvas while the pause card is hidden re-requests pointer
 // lock (desktop convenience, matches most first-person web demos); while the card is showing the
-// canvas sits behind it so this listener naturally only fires in the unpaused state.
+// canvas sits behind it so this listener naturally only fires in the unpaused state. scene.js's
+// own canvas click listener (set up in setupDesktopControls) ALSO requests lock directly — this
+// one is kept too so clicking anywhere in the container (not just exactly on the canvas, e.g. a
+// CSS2DRenderer label overlay sitting on top of it) still re-requests lock.
 view3dEl.addEventListener('click', () => {
   if (state.view === '3d' && !state.paused) requestPointerLockOnView3d();
 });
 
+// Tracks whether the pointer was ACTUALLY locked at some point, so the auto-pause-on-unlock
+// handler below only fires on a real locked->unlocked transition. Without this, a pointerlockchange
+// event firing with document.pointerLockElement already/still null (a failed lock request, which
+// some browsers/automation contexts dispatch as a change event even though nothing was ever
+// locked) silently re-paused the game on every subsequent canvas click — found via this engine's
+// own Playwright verification harness, where a second click to "ensure focus" after Enter kept
+// landing back on the pause card with no visible error.
+let wasPointerLocked = false;
 document.addEventListener('pointerlockchange', () => {
+  const canvas = getViewCanvas();
+  const isLocked = document.pointerLockElement === canvas;
+  if (isLocked) { wasPointerLocked = true; return; }
   // Losing pointer lock unexpectedly (browser Esc handling fires before our keydown handler in
-  // some browsers) should land back on the pause card, matching the Esc-to-pause contract.
-  if (!document.pointerLockElement && state.view === '3d' && !state.paused) {
+  // some browsers) should land back on the pause card, matching the Esc-to-pause contract — but
+  // only when we were really locked before; a failed/no-op lock request must not pause anything.
+  if (wasPointerLocked && state.view === '3d' && !state.paused) {
+    wasPointerLocked = false;
     pauseWalkthrough();
   }
 });
@@ -256,9 +287,11 @@ function setToggle(key) {
 toggleNight.addEventListener('click', () => setToggle('night'));
 toggleDimensions.addEventListener('click', () => setToggle('dimensions'));
 toggleLabels.addEventListener('click', () => setToggle('labels'));
+toggleInterior.addEventListener('click', () => setToggle('interior'));
 toggleFurniture.addEventListener('click', () => setToggle('furniture'));
 toggleUnits.addEventListener('click', cycleUnit);
 planBtnFurniture.addEventListener('click', () => setToggle('furniture'));
+planBtnInterior.addEventListener('click', () => setToggle('interior'));
 planBtnDimensions.addEventListener('click', () => setToggle('dimensions'));
 planBtnUnits.addEventListener('click', cycleUnit);
 
@@ -320,6 +353,9 @@ window.addEventListener('keydown', (e) => {
     case 'l': case 'L':
       setToggle('labels'); e.preventDefault();
       break;
+    case 'i': case 'I':
+      setToggle('interior'); e.preventDefault();
+      break;
     case 'f': case 'F':
       setToggle('furniture'); e.preventDefault();
       break;
@@ -339,8 +375,9 @@ function helpHtml() {
     <h2 id="helpTitle">Help &amp; controls</h2>
     <h3>3D Walkthrough</h3>
     <ul>
-      <li><strong>Mouse + keyboard:</strong> click the view to lock the pointer and look around, <kbd>W A S D</kbd> or arrow keys to move, <kbd>Shift</kbd> to run, <kbd>Esc</kbd> pauses and releases the pointer.</li>
-      <li><strong>Touch:</strong> drag anywhere to look around; the on-screen joystick (bottom-left) moves you.</li>
+      <li><strong>Mouse + keyboard:</strong> click the view to lock the pointer and look around (if the browser denies pointer lock, click-and-drag looks around instead), <kbd>W A S D</kbd> or arrow keys to move, <kbd>Shift</kbd> to run, <kbd>Esc</kbd> pauses and releases the pointer.</li>
+      <li><kbd>E</kbd> or click/tap &mdash; open or close the door, shutter or drawer you're facing (within reach).</li>
+      <li><strong>Touch:</strong> left joystick moves, drag anywhere on the right to look around, tap a door/cupboard to open or close it.</li>
       <li><kbd>M</kbd> opens the floor plan; the minimap (bottom-right) does the same when clicked.</li>
     </ul>
     <h3>Floor plan</h3>
@@ -350,12 +387,17 @@ function helpHtml() {
       <li>Hover (or tap) a furniture item for its name, dimensions, provenance, material and source.</li>
       <li>Use <em>Jump to room…</em> to teleport in the 3D view or centre the plan on a room.</li>
     </ul>
-    <h3>Toggles</h3>
+    <h3>Display layers</h3>
+    <ul>
+      <li><kbd>I</kbd> &mdash; built-in furniture: wardrobes, counters, kitchen/bath cabinetry, the false-ceiling cove. Independent of Furniture.</li>
+      <li><kbd>F</kbd> &mdash; loose furniture: sofa, beds, appliances, decor. Independent of Interior.</li>
+      <li>Structural items (walls, doors, windows, WC/shower fixtures) are always shown &mdash; turning both off leaves the bare empty flat.</li>
+    </ul>
+    <h3>Other toggles</h3>
     <ul>
       <li><kbd>N</kbd> &mdash; day / night lighting in the 3D view.</li>
-      <li><kbd>T</kbd> &mdash; dimension lines/labels, both views.</li>
+      <li><kbd>T</kbd> &mdash; dimension lines/labels, both views. A cupboard's interior dimensions show only while it's open.</li>
       <li><kbd>L</kbd> &mdash; room / wall name labels in the 3D view.</li>
-      <li><kbd>F</kbd> &mdash; show or hide modelled furniture, both views.</li>
       <li><kbd>U</kbd> &mdash; cycles ft-in &rarr; inches &rarr; mm for every dimension shown.</li>
     </ul>
     <div class="caveat">

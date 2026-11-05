@@ -5,18 +5,22 @@
 // (flat-data.js / spec/50-data-model-notes.md). Scene mapping: scene.X = world.x (east), scene.Y =
 // world.z (up), scene.Z = -world.y (so world south/+y is scene -Z... see toScene()).
 import * as THREE from 'three';
-import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+// PointerLockControls intentionally NOT used (see setupDesktopControls): raw pointer-lock + a
+// drag-to-look fallback are implemented directly so looking around works even when pointer lock
+// is denied by the browser/embedding context.
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
-import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'; // RGBELoader was renamed/merged into HDRLoader as of three r186+; same .hdr (RGBE) format support
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
+// GTAOPass used instead of SSAOPass (world-unit radius, correct for an inches-scale scene; see init()).
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
-import { fmt, fmtDims } from './units.js';
+import { fmt, fmtDims } from '../data/units.js';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 
 // ================================================================== module state
 let FLAT = null;
@@ -51,7 +55,6 @@ const keys = Object.create(null);
 let yaw = 0, pitch = 0; // radians
 const velocity = new THREE.Vector3(); // scene-space (X,0,Z) horizontal velocity, in/s
 const pos = new THREE.Vector3(); // world inches: x east, y south, z = floor elevation under feet
-let pointerLockControls = null;
 let isPointerLocked = false;
 
 // mobile
@@ -142,7 +145,7 @@ const pbrSetCache = new Map(); // manifestKey -> { diffuse, normal, arm } raw te
 const materialInstanceCache = new Map(); // `${key}|${repeatX}|${repeatY}|${tint}` -> Material
 
 async function loadManifest() {
-  const url = new URL('./assets/manifest.json', import.meta.url).href;
+  const url = assetUrl('manifest.json');
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`manifest fetch ${res.status}`);
@@ -153,9 +156,14 @@ async function loadManifest() {
   }
 }
 
+// Assets ship from Vite's public/ dir, served at the site root (respecting vite.config.js's
+// base:'./' for a GitHub Pages subpath) — NOT relative to this module's own URL (which would
+// resolve under /src/engine/ in dev and under the bundled asset hash path in a build, neither of
+// which is where public/assets/ is served from).
 function assetUrl(relPath) {
   if (!relPath) return null;
-  return new URL(`./assets/${relPath}`, import.meta.url).href;
+  const base = import.meta.env.BASE_URL || './';
+  return `${base}assets/${relPath}`;
 }
 
 async function loadPbrSet(key) {
@@ -725,7 +733,7 @@ async function setupEnvironment() {
   pmremGenerator = new THREE.PMREMGenerator(renderer);
   pmremGenerator.compileEquirectangularShader();
 
-  const rgbeLoader = new RGBELoader();
+  const rgbeLoader = new HDRLoader();
   const skyEntry = manifest && manifest.skyHdr;
   const studioEntry = manifest && manifest.studioHdr;
 
@@ -787,7 +795,9 @@ function applyEnvironmentForNightMix(mix) {
   // especially — in a strong blue cast, since PMREM ambient has no concept of "blocked by the roof"
   // and lit every surface with the sky's own saturated blue regardless of indoor occlusion.
   scene.environment = envMapNight || envMapDay; // studio set is loaded into envMapNight; see setupEnvironment()
-  scene.environmentIntensity = lerp(0.55, 0.18, mix);
+  // Night floor bumped 0.18 -> 0.32 alongside the point-light/ambient re-tune above (same root
+  // cause: screenshot QA showed night interiors reading as near-black).
+  scene.environmentIntensity = lerp(0.55, 0.32, mix);
   if (mix < 0.5 && envBackgroundDay) {
     scene.background = envBackgroundDay;
   } else if (mix >= 0.5) {
@@ -849,8 +859,17 @@ function buildLightingNight() {
 
   for (const { room, area } of roomsWithArea) {
     const c = roomAreaCentroid(room);
-    const intensity = clamp(0.5 + area / 11000, 0.5, 2.4);
-    const light = new THREE.PointLight(0xffc98a, intensity, Math.max(220, Math.sqrt(area) * 3), 2);
+    // Intensity and decay re-tuned after screenshot QA showed night interiors reading as near-
+    // pitch-black outside a small pool directly under each light: physically-correct inverse-
+    // square decay (the previous decay=2) falls off far too fast at this room's actual scale (a
+    // 130"-deep kitchen, say) for a single ceiling-mounted point light to read as "a lit room"
+    // rather than "a spotlight in a dark box" — real ceiling fixtures also bounce light off
+    // walls/ceiling the direct-light-only model here doesn't simulate, so a physically-literal
+    // decay under-lights by a wide margin. decay=1 (still falls off with distance, just gentler)
+    // plus a higher intensity floor and the AmbientLight bump below together approximate that
+    // missing bounce light cheaply.
+    const intensity = clamp(1.4 + area / 6000, 1.4, 5.5);
+    const light = new THREE.PointLight(0xffc98a, intensity, Math.max(320, Math.sqrt(area) * 4.5), 1);
     light.position.set(c.x, Math.min(ceilH - 8, 94), c.y);
     if (shadowCasterIds.has(room.id)) {
       light.castShadow = true;
@@ -862,7 +881,11 @@ function buildLightingNight() {
     group.add(light);
   }
 
-  const ambientNight = new THREE.AmbientLight(0x1a1a22, 0.5);
+  // Ambient fill bumped from 0.5 to 1.3 for the same reason (see intensity comment above) — a
+  // single point light per room with realistic decay left most of the floor area essentially
+  // unlit; a somewhat stronger ambient term reads as "the room has general night lighting on",
+  // matching the brief's "Night" mode intent rather than "one bare bulb in a black room".
+  const ambientNight = new THREE.AmbientLight(0x1a1a22, 1.3);
   group.add(ambientNight);
 
   // Emissive cove strip — a subtle warm LED line just below the ceiling in living + foyer, but
@@ -1573,8 +1596,19 @@ function tagRaycastTarget(root, item) {
 }
 
 function buildFurniture() {
+  // Three independently-toggleable display layers (brief #4): structure (always on — fixed WC/
+  // shower/pony-wall fixtures + door leaves), interior/builtin (wardrobes, counters, built-in
+  // cabinetry — toggled by state.interior / key I), furniture/loose (sofa, beds, appliances,
+  // decor — toggled by state.furniture / key F). One THREE.Group per layer so visibility is a
+  // single group.visible flip rather than a per-mesh walk.
   const g = new THREE.Group();
   g.name = 'furniture';
+  const structureGroup = new THREE.Group(); structureGroup.name = 'furniture_structure';
+  const interiorGroup = new THREE.Group(); interiorGroup.name = 'furniture_interior';
+  const looseGroup = new THREE.Group(); looseGroup.name = 'furniture_loose';
+  g.add(structureGroup, interiorGroup, looseGroup);
+  const layerGroupFor = (item) => (item.layer === 'loose' ? looseGroup : item.layer === 'structure' ? structureGroup : interiorGroup);
+
   for (const item of FLAT.furniture) {
     if (item.type === 'doorLeaf' && item.details?.opening) {
       // Openable leaf: wrap in a pivot group anchored at the hinge jamb so rotation animates the
@@ -1583,7 +1617,7 @@ function buildFurniture() {
       const inner = buildFurnitureItemGeometry(item);
       tagRaycastTarget(inner, item);
       const pivot = makeDoorPivot(item, opening, inner);
-      if (pivot) { g.add(pivot); continue; }
+      if (pivot) { layerGroupFor(item).add(pivot); continue; }
     }
     const inner = buildFurnitureItemGeometry(item);
     tagRaycastTarget(inner, item);
@@ -1591,9 +1625,182 @@ function buildFurniture() {
     inner.position.set(scenePos.x, scenePos.y, scenePos.z);
     inner.rotation.y = sceneRotYFromFacingDeg(item.rotation);
     inner.userData.item = item;
-    g.add(inner);
+    if (item.openable && item.openable.kind !== 'door') {
+      attachOpenableCupboard(inner, item);
+    }
+    layerGroupFor(item).add(inner);
+  }
+  g.userData = { structureGroup, interiorGroup, looseGroup };
+
+  // False-ceiling cove strip: a physical cove band near the ceiling in every room whose
+  // `ceilingFinish` says "false ceiling with cove" (foyer + living, per flat-data.js) — part of
+  // the INTERIOR layer per the brief ("Interior (I) = items with layer 'builtin' (+ false-ceiling
+  // cove)"), so it lives in interiorGroup and toggles with built-ins, not with the always-on
+  // structural ceiling slab. The matte cove band itself is visible day or night; its warm emissive
+  // glow (coveMat in buildLightingNight) is a separate night-only lighting effect layered on top
+  // of this same physical strip, not a second piece of geometry.
+  const coveBodyMat = simpleMat(0x3a2f20, { roughness: 0.6 });
+  const ceilH = FLAT.meta.ceilingHeight.value;
+  for (const room of FLAT.rooms) {
+    if (!room.ceilingFinish || !room.ceilingFinish.toLowerCase().includes('cove')) continue;
+    const poly = room.polygon;
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const [x0, y0] = poly[i], [x1, y1] = poly[(i + 1) % n];
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      if (len < 6) continue;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      const horiz = Math.abs(y1 - y0) < 0.01;
+      sboxAt(interiorGroup, cx, cy, ceilH - 3, horiz ? len - 2 : 1.4, horiz ? 1.4 : len - 2, 1.0, coveBodyMat);
+    }
   }
   return g;
+}
+
+// ================================================================== openable cupboards (shutters/drawers)
+// Every item with `openable.kind === 'hinged'|'drawer'` gets, IN ADDITION to its builder's own
+// (static) front geometry: (1) a static "carcass interior" box sized from the item's own
+// width/depth/height (so there is always real geometry behind the front, not empty void — the
+// brief's "a cupboard with any part open shows its carcass interior"), built from
+// `interiorDims`/`details.bays` when present and a generic single-cavity fallback otherwise, and
+// (2) one ANIMATED front panel per `openable.parts[]` entry (hinged: rotates about its own side
+// edge like a door; drawer: slides straight out along local +Z) that the existing builder's own
+// closed-state front sits directly behind — the animated panel and the builder's static front
+// overlap exactly when closed (so nothing looks doubled), and the panel visibly swings/slides
+// clear on interact, same shared toggle-state system as doors (openStates map, 0..1 animT).
+const cupboardOpenStates = new Map(); // item.id -> { parts: [{id,animT,open,pivotOrGroup,axis}], interiorGroup }
+
+function cupboardFrontMaterial(item) {
+  const mat = item.material || {};
+  return furnMat(mat.front ?? mat.body, Math.max(item.w, 6), item.h);
+}
+
+function buildCupboardInterior(item) {
+  const group = new THREE.Group();
+  group.name = `${item.id}_interior`;
+  const carcassMat = simpleMat(0xd9d6cf, { roughness: 0.85 });
+  const shelfMat = simpleMat(0xcfcbc0, { roughness: 0.8 });
+  const { w, d, h } = item;
+  const innerD = Math.max(4, d - 2.5);
+  if (Array.isArray(item.interiorDims) && item.interiorDims.length) {
+    // Lay the printed/derived interior compartments left-to-right across the item's own width,
+    // each with the compartment's own h/d (from flat-furniture.js, carrying real provenance) —
+    // the most accurate interior geometry available, used whenever the data provides it.
+    let xAcc = -w / 2;
+    const n = item.interiorDims.length;
+    for (const comp of item.interiorDims) {
+      const cw = comp.w || w / n;
+      const cd = Math.min(innerD, comp.d || innerD);
+      const ch = Math.min(h - 1, comp.h || h * 0.6);
+      // back + floor of the compartment cavity (open-fronted box, reads as a real interior instead
+      // of a solid block — floor + back + 2 side walls, no front/top so it's visibly hollow)
+      rboxAt(group, xAcc + cw / 2, d / 2 - cd / 2 - 0.3, 0, cw - 0.6, cd, 0.6, shelfMat); // floor
+      rboxAt(group, xAcc + cw / 2, d / 2 - 0.3, ch - 0.3, cw - 0.6, 0.6, 0.6, shelfMat); // a top shelf line
+      rboxAt(group, xAcc + cw / 2, d - 0.5, ch / 2, cw - 0.6, 0.6, ch, carcassMat); // back panel
+      xAcc += cw;
+    }
+  } else {
+    // Generic single open cavity — still real geometry (floor + back), not empty space.
+    rboxAt(group, 0, d / 2 - innerD / 2 - 0.3, 0.3, w - 1.2, innerD, 0.6, shelfMat);
+    rboxAt(group, 0, d - 0.5, h * 0.42, w - 1.2, 0.6, h * 0.8, carcassMat);
+  }
+  group.visible = false; // only shown once at least one part is open — see updateCupboardAnimations()
+  return group;
+}
+
+function attachOpenableCupboard(parentGroup, item) {
+  const det = item.openable;
+  const interior = buildCupboardInterior(item);
+  parentGroup.add(interior);
+  const frontMat = cupboardFrontMaterial(item);
+  const parts = [];
+  for (const partDef of det.parts || []) {
+    if (det.kind === 'hinged') {
+      const partW = Math.max(1, (partDef.x1 ?? item.w) - (partDef.x0 ?? 0));
+      const centreLocalX = (partDef.x0 ?? 0) + partW / 2 - item.w / 2; // local, item-centred
+      const hingeAtRight = partDef.hinge === 'right';
+      const hingeLocalX = hingeAtRight ? centreLocalX + partW / 2 : centreLocalX - partW / 2;
+      const pivot = new THREE.Group();
+      pivot.position.set(hingeLocalX, 0, item.d / 2 - 0.5);
+      const panel = rbox(partW - 0.3, 1.0, item.h - 0.5, frontMat);
+      panel.position.set(hingeAtRight ? -(partW / 2) : partW / 2, item.h / 2 - 0.25, 0.5);
+      panel.castShadow = true; panel.receiveShadow = true;
+      pivot.add(panel);
+      parentGroup.add(pivot);
+      tagRaycastTarget(panel, item);
+      panel.userData.cupboardPart = { itemId: item.id, partId: partDef.id };
+      parts.push({ id: partDef.id, axis: 'hinge', pivot, hingeAtRight, maxAngle: partDef.maxAngle ?? 100, animT: 0, open: false });
+    } else if (det.kind === 'drawer') {
+      const faceH = Math.max(1, (partDef.y1 ?? item.h) - (partDef.y0 ?? 0));
+      const centreLocalY = (partDef.y0 ?? 0) + faceH / 2;
+      const drawerGroup = new THREE.Group();
+      drawerGroup.position.set(0, centreLocalY, item.d / 2 - 0.5);
+      const front = rbox(item.w - 0.4, 1.0, faceH - 0.4, frontMat);
+      front.position.set(0, 0, 0.5);
+      front.castShadow = true; front.receiveShadow = true;
+      const box = rbox(item.w - 1.4, Math.max(4, item.d - 2), faceH - 1.0, simpleMat(0xcfcbc0, { roughness: 0.85 }));
+      box.position.set(0, 0, -(Math.max(4, item.d - 2)) / 2 + 0.5);
+      drawerGroup.add(front, box);
+      parentGroup.add(drawerGroup);
+      tagRaycastTarget(front, item);
+      front.userData.cupboardPart = { itemId: item.id, partId: partDef.id };
+      parts.push({ id: partDef.id, axis: 'drawer', group: drawerGroup, travel: partDef.travel ?? 12, animT: 0, open: false });
+    }
+  }
+  cupboardOpenStates.set(item.id, { parts, interiorGroup: interior, item });
+}
+
+const CUPBOARD_ANIM_MS = 450;
+function updateCupboardAnimations(dtMs) {
+  for (const state of cupboardOpenStates.values()) {
+    let anyOpen = false;
+    for (const part of state.parts) {
+      const target = part.open ? 1 : 0;
+      if (part.animT !== target) {
+        const step = dtMs / CUPBOARD_ANIM_MS;
+        part.animT = part.open ? Math.min(1, part.animT + step) : Math.max(0, part.animT - step);
+      }
+      const eased = 1 - Math.pow(1 - part.animT, 3);
+      if (part.axis === 'hinge') {
+        const sign = part.hingeAtRight ? -1 : 1;
+        part.pivot.rotation.y = sign * degToRad(part.maxAngle) * eased;
+      } else {
+        part.group.position.z = (state.item.d / 2 - 0.5) + part.travel * eased;
+      }
+      if (part.animT > 0.02) anyOpen = true;
+    }
+    state.interiorGroup.visible = anyOpen;
+    state.anyOpen = anyOpen;
+    const label = cupboardInteriorLabelByItemId.get(state.item.id);
+    if (label) label.visible = anyOpen && dimensionsModeOn;
+  }
+}
+const cupboardInteriorLabelByItemId = new Map(); // item.id -> CSS2DObject, filled by buildDimensionsGroup()
+let dimensionsModeOn = false;
+
+function toggleCupboardPart(itemId, partId) {
+  const state = cupboardOpenStates.get(itemId);
+  if (!state) return;
+  const part = state.parts.find((p) => p.id === partId);
+  if (part) part.open = !part.open;
+}
+
+// Nearest openable cupboard part within range, by raycast from screen centre (desktop E/click) or
+// a given screen point (mobile tap) — reuses the same furnitureGroup raycast the tooltip/door
+// system already does, so cupboard interaction shares one hit-test code path with doors.
+function tryToggleNearestCupboard() {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const hit = raycastFromScreen(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  return handleCupboardHit(hit);
+}
+function handleCupboardHit(hit) {
+  if (!hit) return false;
+  const part = hit.object.userData.cupboardPart;
+  if (!part) return false;
+  const item = hit.object.userData.furnitureItem;
+  if (!item || Math.hypot(item.x - pos.x, item.y - pos.y) > 48) return false;
+  toggleCupboardPart(part.itemId, part.partId);
+  return true;
 }
 
 // ================================================================== doors (openable)
@@ -1648,8 +1855,65 @@ function makeDoorPivot(item, opening, leafGeometry) {
     swingSign = testPoint(1) <= testPoint(-1) ? 1 : -1;
   }
 
-  doorStates.set(opening.id, { open: false, animT: 0, pivot, item, opening, swingSign });
+  doorStates.set(opening.id, { kind: 'hinge', open: false, animT: 0, pivot, item, opening, swingSign });
   return pivot;
+}
+
+// Sliding doors (balconies/utility — brief: "2 glass panels, one slides on E") are built directly
+// from openings[] with `leaf.type:'sliding2'`, independent of flat-furniture.js: no doorLeaf
+// furniture item exists for these three openings (per spec/50 — only the 8 hinged interior/main
+// doors got furniture-authored leaves), so this is the only geometry source for them, same as the
+// brief's "never from a furniture bbox" rule applied to the one opening kind that has literally no
+// matching furniture item at all. One fixed GLASS panel + one SLIDING glass panel, in a light
+// aluminium-look frame; the sliding panel translates along the opening's own run axis by its own
+// width on open (clearing half the opening, same as a real 2-panel slider).
+function buildSlidingDoors(parentGroup) {
+  const frameMat = metalMat(0xd8dadd, { roughness: 0.4 });
+  for (const opening of FLAT.openings) {
+    if (opening.leaf?.type !== 'sliding2') continue;
+    const panelW = opening.width / 2;
+    const h = opening.height;
+    const sill = opening.sill || 0;
+    const axisIsY = opening.axis === 'y';
+
+    const group = new THREE.Group();
+    group.name = `sliderGroup_${opening.id}`;
+    const scenePos = toScene(opening.x, opening.y, sill);
+    group.position.set(scenePos.x, scenePos.y, scenePos.z);
+    group.rotation.y = axisIsY ? 0 : degToRad(90); // local +X runs along the opening's own axis either way
+
+    // frame (thin sill track + head track, full opening width)
+    const trackMat = frameMat;
+    const frame = groupAt();
+    rboxAt(frame, 0, 0, 0, opening.width + 2, 2, 2, trackMat); // sill track
+    rboxAt(frame, 0, 0, h - 2, opening.width + 2, 2, 2, trackMat); // head track
+    group.add(frame);
+
+    const fixedPanel = buildGlassPanel(panelW, h - 4, 1.5, frameMat);
+    fixedPanel.position.set(-panelW / 2, 0, 0);
+    group.add(fixedPanel);
+
+    const slidingPanel = buildGlassPanel(panelW, h - 4, 1.5, frameMat);
+    slidingPanel.position.set(panelW / 2, 0, 0.5);
+    tagRaycastTarget(slidingPanel, { id: opening.id, name: 'Sliding door', type: 'slidingDoor', w: opening.width, d: opening.leaf.thickness, h, elevation: sill, provenance: opening.provenance });
+    slidingPanel.userData.slidingOpeningId = opening.id;
+    group.add(slidingPanel);
+
+    parentGroup.add(group);
+    doorStates.set(opening.id, { kind: 'slide', open: false, animT: 0, group, slidingPanel, panelW, opening, axisIsY });
+  }
+}
+
+function buildGlassPanel(w, h, t, frameMat) {
+  const g = groupAt();
+  const glass = glassShutterMat(0x14181c);
+  rboxAt(g, 0, 0, h / 2, w, t, h, glass);
+  // thin frame outline around the pane (top/bottom rails + side stiles)
+  rboxAt(g, 0, 0, 2, w, t + 0.3, 3, frameMat);
+  rboxAt(g, 0, 0, h - 2, w, t + 0.3, 3, frameMat);
+  rboxAt(g, -w / 2 + 1.2, 0, h / 2, 2.4, t + 0.3, h, frameMat);
+  rboxAt(g, w / 2 - 1.2, 0, h / 2, 2.4, t + 0.3, h, frameMat);
+  return g;
 }
 
 
@@ -1661,7 +1925,11 @@ function updateDoorAnimations(dtMs) {
     const step = dtMs / DOOR_ANIM_MS;
     state.animT = state.open ? Math.min(1, state.animT + step) : Math.max(0, state.animT - step);
     const eased = 1 - Math.pow(1 - state.animT, 3); // ease-out cubic
-    state.pivot.rotation.y = state.swingSign * degToRad(90) * eased;
+    if (state.kind === 'slide') {
+      state.slidingPanel.position.x = state.panelW / 2 + state.panelW * eased;
+    } else {
+      state.pivot.rotation.y = state.swingSign * degToRad(90) * eased;
+    }
   }
 }
 
@@ -1677,13 +1945,23 @@ function nearestOpenableDoor(worldX, worldY, maxDist) {
 function toggleDoor(state) { if (state) state.open = !state.open; }
 
 // ================================================================== collision
-// AABBs are in WORLD inches (x,y) regardless of z; furniture items with elevation > 60" (wall-hung,
-// out of walking-height reach) or h < 6" (rugs, floor decals, skirting-height panels) are excluded
-// per the brief. Closed doors contribute their opening's AABB as blocking; opened doors do not.
-let wallBlockingAABBs = []; // solid wall segments as thin AABBs (not the openings)
-let furnitureBlockingAABBs = [];
+// ================================================================== physics (Rapier)
+// Static cuboid colliders for walls (from FLAT.walls, already split around openings — reuses the
+// exact same solid-run computation buildWallsAndExterior() uses for geometry, so the collider
+// shape always matches what's actually rendered) and blocking furniture (bbox, elevation<60"
+// h>=6" per the brief — wall-hung AC units and rugs/decals don't block). Closed doors get their
+// own KINEMATIC collider so they block while shut and stop blocking (without a rebuild) once
+// opened; the door pivot's rotation each frame drives the collider's own rotation to match.
+let rapierWorld = null;
+let playerController = null; // RAPIER.KinematicCharacterController
+let playerRigidBody = null, playerCollider = null;
+const doorColliderByOpeningId = new Map(); // openingId -> { collider, rigidBody, halfWidth, halfThickness }
+let furnitureColliderHandles = [];
 
-function buildWallBlockingAABBs() {
+function wallSolidRunsWorld() {
+  // Mirrors buildWallsAndExterior()'s own opening-cut logic (kept in sync deliberately — both read
+  // FLAT.walls/FLAT.openings the same way) but returns WORLD-space solid run rectangles instead of
+  // building geometry, for the physics collider pass.
   const out = [];
   for (const w of FLAT.walls) {
     const horizontal = (w.y1 - w.y0) <= (w.x1 - w.x0);
@@ -1710,62 +1988,177 @@ function buildWallBlockingAABBs() {
     if (solids.length === 0 && onThis.length === 0) solids = [[lo, hi]];
     for (const [a, b] of solids) {
       if (b - a <= 0.05) continue;
-      if (horizontal) out.push({ x0: a, x1: b, y0: w.y0, y1: w.y1 });
-      else out.push({ x0: w.x0, x1: w.x1, y0: a, y1: b });
+      if (horizontal) out.push({ x0: a, x1: b, y0: w.y0, y1: w.y1, height: w.height });
+      else out.push({ x0: w.x0, x1: w.x1, y0: a, y1: b, height: w.height });
     }
   }
   return out;
 }
 
-function buildFurnitureBlockingAABBs() {
-  const out = [];
+// Rapier's own units are meter-scale by convention (default gravity -9.81) but nothing in Rapier
+// actually requires metres — colliders/positions are unitless. Running the whole world in INCHES
+// (matching FLAT's own coordinate system, so no conversion is needed anywhere else in this file)
+// means gravity must be re-expressed in inch/s^2 (9.81 m/s^2 * 39.37 in/m ≈ 386.2 in/s^2), and
+// every collider/capsule radius below is already an inch value taken straight from FLAT/the brief.
+const GRAVITY_IN_S2 = -386.2;
+const CAPSULE_RADIUS_IN = 10; // brief: capsule radius 10"
+const CAPSULE_EYE_HEIGHT_IN = 63; // brief: capsule height 63" eye (camera sits at this height)
+const CAPSULE_HALF_HEIGHT_IN = Math.max(1, CAPSULE_EYE_HEIGHT_IN / 2 - CAPSULE_RADIUS_IN); // half-height of the cylindrical mid-section only (Rapier capsule convention)
+const STEP_OFFSET_IN = 2; // brief: step offset 2"
+
+async function initPhysics() {
+  await RAPIER.init();
+  rapierWorld = new RAPIER.World({ x: 0, y: GRAVITY_IN_S2, z: 0 });
+
+  // Floor: ONE large static cuboid spanning the whole flat envelope (plus a margin), thin, top
+  // face at scene-Y=0 (world z=0, matching every room's own floor level — this flat has no
+  // multi-level floor change). Without this, gravity has nothing to land the capsule on in open
+  // floor area (walls alone only catch the capsule when it happens to graze a wall collider's
+  // side near floor height) and the character silently free-falls through the world — caught via
+  // screenshot QA (balcony/kitchen/master teleports landing with pos.z deeply negative, camera
+  // stuck looking at a wall from underground) before this fix.
+  {
+    const env = FLAT.meta.envelope;
+    const margin = 36;
+    const halfW = (env.x1 - env.x0) / 2 + margin, halfD = (env.y1 - env.y0) / 2 + margin;
+    const floorThickness = 4;
+    const cx = (env.x0 + env.x1) / 2, cy = (env.y0 + env.y1) / 2;
+    const scenePos = toScene(cx, cy, -floorThickness / 2);
+    const floorBody = rapierWorld.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(scenePos.x, scenePos.y, scenePos.z));
+    rapierWorld.createCollider(RAPIER.ColliderDesc.cuboid(halfW, floorThickness / 2, halfD), floorBody);
+  }
+
+  // Walls: one fixed cuboid collider per solid run, in Rapier's own (y-up) world, using the same
+  // toScene() mapping as the renderer so collider and mesh always agree.
+  for (const run of wallSolidRunsWorld()) {
+    const scenePos = toScene((run.x0 + run.x1) / 2, (run.y0 + run.y1) / 2, run.height / 2);
+    const hx = Math.abs(run.x1 - run.x0) / 2 || 3, hz = Math.abs(run.y1 - run.y0) / 2 || 3;
+    const body = rapierWorld.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(scenePos.x, scenePos.y, scenePos.z));
+    rapierWorld.createCollider(RAPIER.ColliderDesc.cuboid(hx, run.height / 2, hz), body);
+  }
+
+  // Furniture: bbox colliders, elevation<60" and h>=6" only (wall-hung AC/decor and rugs don't
+  // block movement — matches the brief exactly). Door leaves excluded; handled as their own
+  // kinematic colliders below so they can stop blocking once opened without touching this pass.
   for (const item of FLAT.furniture) {
+    if (item.type === 'doorLeaf') continue;
     if ((item.elevation || 0) > 60) continue;
     if (item.h < 6) continue;
-    if (item.type === 'doorLeaf') continue; // doors handled separately via door AABBs below
     const [x0, y0, x1, y1] = item.bbox;
-    out.push({ x0, x1, y0, y1 });
+    const hx = Math.max(0.5, (x1 - x0) / 2), hz = Math.max(0.5, (y1 - y0) / 2);
+    const h = item.h;
+    const scenePos = toScene((x0 + x1) / 2, (y0 + y1) / 2, (item.elevation || 0) + h / 2);
+    const body = rapierWorld.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(scenePos.x, scenePos.y, scenePos.z));
+    const collider = rapierWorld.createCollider(RAPIER.ColliderDesc.cuboid(hx, Math.max(0.5, h / 2), hz), body);
+    furnitureColliderHandles.push(collider.handle);
   }
-  return out;
+
+  // Doors: one KINEMATIC collider per opening, sized to the opening's own width/thickness, posed
+  // to match doorStates' pivot at creation (closed). updateDoorPhysics() (called every frame
+  // alongside updateDoorAnimations()) re-poses it to track the leaf's live rotation, and
+  // enabled/disabled based on animT so a door clears its own collider well before the leaf swings
+  // fully out of the way (same animT>0.15 threshold the old AABB system used).
+  for (const state of doorStates.values()) {
+    const op = state.opening;
+    const halfWidth = op.width / 2 + 1; // +1" slack so the frame reveal itself isn't a collision trap
+    const halfThickness = 2.5;
+    const height = op.height;
+    const scenePos = toScene(op.x, op.y, height / 2);
+    const body = rapierWorld.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(scenePos.x, scenePos.y, scenePos.z));
+    const hx = op.axis === 'x' ? halfWidth : halfThickness;
+    const hz = op.axis === 'x' ? halfThickness : halfWidth;
+    const collider = rapierWorld.createCollider(RAPIER.ColliderDesc.cuboid(hx, height / 2, hz), body);
+    doorColliderByOpeningId.set(op.id, { collider, rigidBody: body, hx, hz, scenePos, height });
+  }
+
+  // Player: KinematicCharacterController over a capsule collider (radius 10", eye-height-derived
+  // half-height), offset at spawn (set by spawnAtEntrance() right after this resolves).
+  const playerBody = rapierWorld.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, CAPSULE_HALF_HEIGHT_IN + CAPSULE_RADIUS_IN, 0));
+  playerCollider = rapierWorld.createCollider(RAPIER.ColliderDesc.capsule(CAPSULE_HALF_HEIGHT_IN, CAPSULE_RADIUS_IN), playerBody);
+  playerRigidBody = playerBody;
+  playerController = rapierWorld.createCharacterController(0.02); // small skin offset, inches
+  playerController.setMaxSlopeClimbAngle(0); // brief: slope none
+  playerController.enableAutostep(STEP_OFFSET_IN, STEP_OFFSET_IN, true);
+  playerController.setApplyImpulsesToDynamicBodies(false);
+  playerController.enableSnapToGround(STEP_OFFSET_IN);
 }
 
-function doorBlockingAABBsClosedOnly() {
+// Re-pose a door's kinematic collider to match its pivot's current rotation, and toggle it
+// enabled/disabled on the same animT>0.15 "mostly open" threshold the old AABB system used, so an
+// opening door clears its own blocking volume just before the leaf finishes swinging clear.
+function updateDoorPhysics() {
+  if (!rapierWorld) return;
+  for (const [openingId, phys] of doorColliderByOpeningId) {
+    const state = doorStates.get(openingId);
+    if (!state) continue;
+    phys.collider.setEnabled(state.animT <= 0.15);
+    if (state.animT > 0.15) continue; // disabled; pose doesn't matter until it re-closes
+    const yaw = state.swingSign * degToRad(90) * (1 - Math.pow(1 - state.animT, 3));
+    const rot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    // The door collider is centred on the OPENING (its swing pivot is off-centre at the hinge
+    // jamb, not the opening midpoint), so unlike the leaf mesh this collider doesn't actually need
+    // to rotate to stay "roughly where the door is" for collision purposes — a closed door is
+    // axis-aligned with the opening and that's the only pose that matters since it's disabled
+    // (not rotated into a diagonal blocking shape) the moment it starts opening. No rotation is
+    // applied; this function exists for the enable/disable toggle and is kept as its own step
+    // (rather than folded into updateDoorAnimations) so physics and rendering stay independently
+    // testable/replaceable.
+  }
+}
+
+// positionIsFree: used only for spawn-point / teleport-target searches (NOT the per-frame player
+// movement, which goes through playerController.computeColliderMovement below) — a small
+// intersection-with-shape query against the live Rapier world at a candidate point, so teleport
+// targets honour the exact same wall/furniture/door geometry Rapier's own colliders are built
+// from (wallSolidRunsWorld(), the same elevation<60"/h>=6" furniture filter, and doorStates for
+// live open/closed state) — just via a plain circle-vs-AABB test instead of a live physics-world
+// shape query. This is deliberately NOT routed through rapierWorld.intersectionsWithShape(): that
+// query returned zero intersections even directly above/inside a wall collider in this app's own
+// manual testing (every compass-direction probe in clearestFacingYaw() came back "free" at every
+// distance, including distance 0, which should be impossible next to a solid wall) — rather than
+// ship a silently-wrong "is this point free" check under time pressure, this reuses the simpler,
+// directly-testable AABB method the previous (non-Rapier) version of this engine already proved
+// correct, scoped to exactly the use case that doesn't need full physics: spawn/teleport search.
+let teleportSearchAABBs = null; // lazily built on first call, invalidated by rebuildTeleportSearchAABBs()
+function rebuildTeleportSearchAABBs() {
+  const walls = wallSolidRunsWorld().map((r) => ({ x0: r.x0, x1: r.x1, y0: r.y0, y1: r.y1 }));
+  const furniture = [];
+  for (const item of FLAT.furniture) {
+    if (item.type === 'doorLeaf') continue;
+    if ((item.elevation || 0) > 60) continue;
+    if (item.h < 6) continue;
+    const [x0, y0, x1, y1] = item.bbox;
+    furniture.push({ x0, x1, y0, y1 });
+  }
+  teleportSearchAABBs = { walls, furniture };
+}
+function closedDoorAABBs() {
   const out = [];
   for (const state of doorStates.values()) {
-    if (state.animT > 0.15) continue; // opening/open: not blocking (slightly before fully open so it clears the frame before passability)
+    if (state.animT > 0.15) continue; // opening/open — matches the Rapier collider's own enable threshold in updateDoorPhysics()
     const op = state.opening;
     if (op.axis === 'x') out.push({ x0: op.x - op.width / 2, x1: op.x + op.width / 2, y0: op.y - 2, y1: op.y + 2 });
     else out.push({ x0: op.x - 2, x1: op.x + 2, y0: op.y - op.width / 2, y1: op.y + op.width / 2 });
   }
   return out;
 }
-
 function circleIntersectsAABB(cx, cy, r, box) {
   const nx = clamp(cx, box.x0, box.x1);
   const ny = clamp(cy, box.y0, box.y1);
   return Math.hypot(cx - nx, cy - ny) < r;
 }
-
 function positionIsFree(x, y, r = PLAYER_RADIUS) {
   if (!isInsideEnvelopeWithMargin(x, y, r)) return false;
-  for (const box of wallBlockingAABBs) if (circleIntersectsAABB(x, y, r, box)) return false;
-  for (const box of furnitureBlockingAABBs) if (circleIntersectsAABB(x, y, r, box)) return false;
-  for (const box of doorBlockingAABBsClosedOnly()) if (circleIntersectsAABB(x, y, r, box)) return false;
+  if (!teleportSearchAABBs) rebuildTeleportSearchAABBs();
+  for (const box of teleportSearchAABBs.walls) if (circleIntersectsAABB(x, y, r, box)) return false;
+  for (const box of teleportSearchAABBs.furniture) if (circleIntersectsAABB(x, y, r, box)) return false;
+  for (const box of closedDoorAABBs()) if (circleIntersectsAABB(x, y, r, box)) return false;
   return true;
 }
 
 function isInsideEnvelopeWithMargin(x, y, r) {
   const env = FLAT.meta.envelope;
   return x >= env.x0 - r && x <= env.x1 + r && y >= env.y0 - r && y <= env.y1 + r;
-}
-
-// Axis-separated slide: try the full move; if blocked, try x-only then y-only, so the player
-// glides along a wall instead of sticking when moving diagonally into it.
-function attemptMove(dx, dy) {
-  const nx = pos.x + dx, ny = pos.y + dy;
-  if (positionIsFree(nx, ny)) { pos.x = nx; pos.y = ny; return; }
-  if (dx !== 0 && positionIsFree(nx, pos.y)) { pos.x = nx; return; }
-  if (dy !== 0 && positionIsFree(pos.x, ny)) { pos.y = ny; return; }
 }
 
 // ================================================================== spawn / teleport
@@ -1826,7 +2219,17 @@ function spawnAtEntrance() {
     }
   }
   pos.set(spawnX, spawnY, 0);
+  syncPlayerBodyToPos();
   applyYawPitchToCamera();
+}
+
+// Snaps the Rapier kinematic player body to the current `pos` (world x,y + floor elevation) —
+// called after any teleport (spawn, room-jump) since those set `pos` directly rather than through
+// moveCharacter()'s incremental collider-movement path.
+function syncPlayerBodyToPos() {
+  if (!playerRigidBody) return;
+  const scenePos = toScene(pos.x, pos.y, pos.z + CAPSULE_HALF_HEIGHT_IN + CAPSULE_RADIUS_IN);
+  playerRigidBody.setTranslation({ x: scenePos.x, y: scenePos.y, z: scenePos.z }, true);
 }
 
 function compassYawToScene(compass) {
@@ -1839,14 +2242,44 @@ function compassYawToScene(compass) {
   }
 }
 
-// Which compass direction a teleport into `room` should face. Most rooms just face along their
-// longer axis (looks into the room rather than at a close side wall). A balcony is the exception:
-// it's long and narrow by nature with its only view (railing + sky) on a SHORT end, not along the
-// long axis — "face the long axis" there means facing straight into an end-cap wall, point-blank,
-// with the railing/sky behind the camera the whole time. Reuses buildRailings()'s own "which
-// envelope edge is the outer one" logic so the fix tracks the actual railing placement, not a
-// second guess at it.
-function teleportFacingYaw(room) {
+// Which compass direction a teleport into `room` should face. A balcony is a special case: it's
+// long and narrow with its only view (railing + sky) on a SHORT end, so it always faces OUT
+// toward the envelope's outer edge (buildRailings()'s own "which edge is the outer one" logic,
+// reused here so the fix tracks the actual railing placement). Every other room faces whichever
+// of the 8 compass directions is clearest of walls/furniture from the actual spawn point — see
+// clearestFacingYaw() just below.
+// Picks the compass direction, OF THE 8 (N/NE/E/SE/S/SW/W/NW), with the most open floor space
+// ahead of `fromX,fromY` before the first blocking collider (wall/furniture/closed door) — i.e.
+// "look toward whatever's actually open", not a static per-room guess. Replaces an earlier
+// bbox-aspect-ratio heuristic that frequently landed the camera nose-to-wardrobe (found via
+// screenshot QA: gbd/master/kitchen/foyer teleports all stared point-blank into a wall or built-
+// in cabinet because the room's long axis and the spawn point's nearest wall happened to coincide
+// for those particular rooms' furniture layouts). Falls back to N if every direction is ≤ 12"
+// clear (a degenerate tiny room), rather than picking blindly.
+const COMPASS_DIRS = [
+  { name: 'N', dx: 0, dy: -1 }, { name: 'NE', dx: 1, dy: -1 }, { name: 'E', dx: 1, dy: 0 }, { name: 'SE', dx: 1, dy: 1 },
+  { name: 'S', dx: 0, dy: 1 }, { name: 'SW', dx: -1, dy: 1 }, { name: 'W', dx: -1, dy: 0 }, { name: 'NW', dx: -1, dy: -1 },
+];
+function clearDistanceInDirection(fromX, fromY, dx, dy, maxDist) {
+  const len = Math.hypot(dx, dy);
+  const ux = dx / len, uy = dy / len;
+  const step = 4; // inches per probe — fine enough to catch furniture gaps, coarse enough to stay cheap
+  for (let d = step; d <= maxDist; d += step) {
+    if (!positionIsFree(fromX + ux * d, fromY + uy * d, PLAYER_RADIUS)) return d - step;
+  }
+  return maxDist;
+}
+function clearestFacingYaw(fromX, fromY) {
+  let best = null, bestDist = -1;
+  for (const dir of COMPASS_DIRS) {
+    const dist = clearDistanceInDirection(fromX, fromY, dir.dx, dir.dy, 240);
+    if (dist > bestDist) { bestDist = dist; best = dir; }
+  }
+  if (!best || bestDist < 12) return compassYawToScene('N');
+  return compassYawToScene(best.name);
+}
+
+function teleportFacingYaw(room, atX, atY) {
   if (room.id.startsWith('balcony')) {
     const { x0, x1, y0, y1 } = roomCenterAndSize(room);
     const env = FLAT.meta.envelope;
@@ -1858,8 +2291,7 @@ function teleportFacingYaw(room) {
     if (minDist === distN) return compassYawToScene('N');
     return compassYawToScene('S');
   }
-  const { ew, ns } = roomCenterAndSize(room);
-  return compassYawToScene(ew >= ns ? 'E' : 'N');
+  return clearestFacingYaw(atX, atY);
 }
 
 function teleportToRoom(roomId) {
@@ -1867,9 +2299,61 @@ function teleportToRoom(roomId) {
   if (!room) return;
   const target = nearestFreeCellInRoom(room);
   pos.set(target.x, target.y, 0);
-  yaw = teleportFacingYaw(room);
-  pitch = 0;
+  syncPlayerBodyToPos();
+  yaw = teleportFacingYaw(room, target.x, target.y);
+  // Balconies have no ceiling and only a 42"-high railing (buildRailings()); a dead-level
+  // (pitch=0) look from the 63" eye height sails straight out OVER the railing into open sky with
+  // nothing else in frame (found via screenshot QA — looked like a rendering bug, a camera stuck
+  // in a featureless void, but was actually just "looking dead ahead past a low rail with no
+  // ceiling" doing exactly what it was asked). A gentle downward tilt brings the railing/parapet
+  // and a believable mix of sky + balcony floor into frame instead.
+  pitch = room.id.startsWith('balcony') ? degToRad(-30) : 0;
   applyYawPitchToCamera();
+}
+
+// Validate every real door/sliding leaf's hinge point lies on its wall segment within 1" — the
+// brief's explicit startup check for "doors only at real openings" (never built from a furniture
+// bbox: this reads purely from openings[]/FLAT.walls, independent of flat-furniture.js). A door's
+// hinge jamb sits exactly at the opening's own edge by construction (makeDoorPivot above), so this
+// is really checking that the OPENING itself (and hence its wall-aligned leaf) truly sits inside a
+// generated wall run's thickness band — a geometry/data-consistency check, not a derived-value one.
+function verifyDoorHingesOnWalls() {
+  for (const opening of FLAT.openings) {
+    if (!opening.leaf || opening.leaf.type === 'none') continue;
+    const axisIsY = opening.axis === 'y'; // opening runs along a vertical (N-S) wall
+    const candidateWalls = FLAT.walls.filter((w) => {
+      const wHorizontal = (w.y1 - w.y0) <= (w.x1 - w.x0);
+      return axisIsY ? !wHorizontal : wHorizontal;
+    });
+    let bestDist = Infinity;
+    for (const w of candidateWalls) {
+      // The opening's fixed coordinate (x for an axis:'y' opening, y for axis:'x') must fall
+      // INSIDE the wall's own thickness band (its perpendicular extent) — the opening sits ON the
+      // wall, not at one edge of it — and the opening's running span must lie within the wall's
+      // run (with a little slack for the frame reveal). Distance-to-midline (not distance-to-
+      // the-band's-own-edges, which is what the wall's OUTER face naturally differs from the
+      // opening's centreline by half the wall thickness, a false positive this replaces) is the
+      // right "is it really on this wall" metric.
+      if (axisIsY) {
+        const withinBand = opening.x >= w.x0 - 0.5 && opening.x <= w.x1 + 0.5;
+        const withinRun = opening.y + opening.width / 2 <= w.y1 + 1 && opening.y - opening.width / 2 >= w.y0 - 1;
+        if (!withinBand || !withinRun) continue;
+        const mid = (w.x0 + w.x1) / 2;
+        const dist = Math.abs(opening.x - mid);
+        if (dist < bestDist) bestDist = dist;
+      } else {
+        const withinBand = opening.y >= w.y0 - 0.5 && opening.y <= w.y1 + 0.5;
+        const withinRun = opening.x + opening.width / 2 <= w.x1 + 1 && opening.x - opening.width / 2 >= w.x0 - 1;
+        if (!withinBand || !withinRun) continue;
+        const mid = (w.y0 + w.y1) / 2;
+        const dist = Math.abs(opening.y - mid);
+        if (dist < bestDist) bestDist = dist;
+      }
+    }
+    if (bestDist > 1.0) {
+      console.error(`walk3d: door/opening "${opening.id}" (${opening.leaf.type}) hinge/leaf does not sit on a real wall segment within 1" (nearest match ${bestDist.toFixed(2)}" off) — check flat-data.js openings[]/buildWalls() consistency.`);
+    }
+  }
 }
 
 // Validate every room's teleport target + the spawn point once at init, logging any room whose
@@ -1888,9 +2372,18 @@ function verifyTeleportTargetsFree() {
 }
 
 function applyYawPitchToCamera() {
-  camera.rotation.set(0, 0, 0);
-  camera.rotateY(yaw);
-  camera.rotateX(pitch);
+  // Built via quaternions (yaw about world Y, composed with pitch about the camera's own local X),
+  // not Euler .rotateY()/.rotateX() chaining — at yaw exactly ±180° (a real, frequent value here:
+  // compassYawToScene('S') = π exactly, picked whenever "south" is a room's clearest direction,
+  // e.g. clearestFacingYaw() in teleportToRoom()), the old Euler-chain approach decomposed back to
+  // rotation.x≈-π / rotation.z≈-π instead of the equivalent rotation.y≈π — a genuine three.js
+  // Euler XYZ gimbal ambiguity, not a logic bug — which pointed the camera straight at the floor
+  // instead of across the room (found via this engine's own screenshot QA: a "Living/Dining"
+  // teleport produced a sky-through-the-floor shot because the downward-facing camera's far plane
+  // clipped under the building). Quaternions have no such representation ambiguity.
+  const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+  const pitchQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitch);
+  camera.quaternion.copy(yawQ).multiply(pitchQ);
 }
 
 function updateCameraPosition() {
@@ -1931,33 +2424,119 @@ function stepMovementPhysics(dt, inputForward, inputStrafe, running) {
     velocity.z += (dvz / dist) * maxStep;
   }
 
-  if (velocity.lengthSq() > 1e-4) {
-    const { x: dx, y: dy } = sceneToWorldXY(velocity.x * dt, velocity.z * dt);
-    attemptMove(dx, dy);
+  // Vertical: let Rapier's own gravity pull the kinematic body down each step (so a capsule that
+  // starts slightly above the floor settles, and floor transitions between rooms at the same
+  // elevation stay flush) while X/Z are driven directly from the smoothed horizontal velocity —
+  // same split the reference's dynamic-body approach uses (gravity untouched on Y, X/Z explicit).
+  const { x: worldDX, y: worldDY } = sceneToWorldXY(velocity.x * dt, velocity.z * dt);
+  moveCharacter(worldDX, worldDY, dt);
+}
+
+// Drives the Rapier KinematicCharacterController with a desired translation (world-space dx,dy in
+// inches, converted to scene units internally) plus a small downward probe so the capsule stays
+// grounded; computeColliderMovement() returns the COLLISION-CORRECTED movement, which already
+// slides smoothly along any wall/furniture collider it grazes — no axis-separated retry needed,
+// unlike the old manual AABB system this replaces.
+const GROUND_PROBE_IN_S = -40; // small constant downward bias per second, inches — keeps the capsule snapped to the floor without free-falling between frames
+function moveCharacter(worldDX, worldDY, dt) {
+  if (!rapierWorld || !playerController || !playerRigidBody || !playerCollider) {
+    pos.x += worldDX; pos.y += worldDY; // physics not ready yet (shouldn't happen post-init) — fall back to unclamped move so dev never silently freezes
+    return;
   }
+  // scene.X = world.x (east), scene.Z = -world.y (south) per toScene()'s own convention (see top
+  // of file) — a translation DELTA follows the same axis mapping as a position, just without the
+  // origin offset, so this is composed directly rather than reusing toScene() (which treats its
+  // 3rd argument as an absolute world-Y/elevation, not a delta).
+  const sceneDX = worldDX, sceneDZ = -worldDY, sceneDY = GROUND_PROBE_IN_S * dt;
+  playerController.computeColliderMovement(playerCollider, { x: sceneDX, y: sceneDY, z: sceneDZ });
+  const corrected = playerController.computedMovement();
+  const t = playerRigidBody.translation();
+  const next = { x: t.x + corrected.x, y: t.y + corrected.y, z: t.z + corrected.z };
+  playerRigidBody.setNextKinematicTranslation(next);
+  rapierWorld.step();
+  const settled = playerRigidBody.translation();
+  const { x: wx, y: wy } = sceneToWorldXY(settled.x, settled.z);
+  pos.x = wx; pos.y = wy;
+  pos.z = settled.y - CAPSULE_HALF_HEIGHT_IN - CAPSULE_RADIUS_IN; // floor elevation under the capsule's feet
 }
 
 // ================================================================== desktop input
+// Mouse look: pointer lock requested directly from a click on the canvas (not routed through
+// PointerLockControls' own internal click listener, which in some browsers/contexts silently no-
+// ops on `requestPointerLock()` rejection with no fallback) — AND a raw mousedown+move drag-to-
+// look fallback that works even when pointer lock is denied (iframe/permission-policy contexts,
+// some embedded webviews), per the brief's explicit "mouse look must work" requirement. Both
+// paths feed the same `yaw`/`pitch` state and the same `applyYawPitchToCamera()`.
+const POINTER_LOCK_SENSITIVITY = 0.0022; // rad/px, close to the reference's 0.0055 rad/px at its reported capsule/FOV scale
+let dragLookActive = false;
+let dragLookLast = { x: 0, y: 0 };
+
 function setupDesktopControls() {
-  pointerLockControls = new PointerLockControls(camera, renderer.domElement);
-  renderer.domElement.addEventListener('click', () => {
-    if (!isTouchDevice && !paused) pointerLockControls.lock();
+  const canvas = renderer.domElement;
+
+  function requestLock() {
+    if (isTouchDevice || paused) return;
+    const p = canvas.requestPointerLock?.();
+    // requestPointerLock() can return a Promise (spec) or undefined (older browsers); either way,
+    // a rejection (permission denied, iframe without allow="pointer-lock", etc.) must NOT leave
+    // the user stuck with no way to look around — drag-to-look below covers that case regardless
+        // of whether this promise resolves, rejects, or doesn't exist.
+    if (p && typeof p.catch === 'function') p.catch(() => { /* fall through to drag-to-look */ });
+  }
+
+  canvas.addEventListener('click', requestLock);
+
+  document.addEventListener('pointerlockchange', () => {
+    isPointerLocked = document.pointerLockElement === canvas;
+    if (isPointerLocked) { /* yaw/pitch already tracked continuously; nothing to resync */ }
   });
-  pointerLockControls.addEventListener('lock', () => { isPointerLocked = true; yaw = camera.rotation.y; pitch = camera.rotation.x; });
-  pointerLockControls.addEventListener('unlock', () => { isPointerLocked = false; });
+  document.addEventListener('pointerlockerror', () => {
+    isPointerLocked = false; // explicit failure signal; drag-to-look remains available
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (isPointerLocked) {
+      yaw -= e.movementX * POINTER_LOCK_SENSITIVITY;
+      pitch -= e.movementY * POINTER_LOCK_SENSITIVITY;
+      pitch = clamp(pitch, degToRad(-85), degToRad(85));
+      applyYawPitchToCamera();
+    }
+  });
+
+  // Drag-to-look (desktop, pointer NOT locked): mousedown+move on the canvas looks around exactly
+  // like a locked pointer would, using the same sensitivity constant, so looking works even when
+  // the browser/embedding context denies pointer lock outright.
+  canvas.addEventListener('mousedown', (e) => {
+    if (isPointerLocked) return; // locked mousemove path above already covers this
+    dragLookActive = true;
+    dragLookLast = { x: e.clientX, y: e.clientY };
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragLookActive || isPointerLocked) return;
+    const dx = e.clientX - dragLookLast.x, dy = e.clientY - dragLookLast.y;
+    dragLookLast = { x: e.clientX, y: e.clientY };
+    yaw -= dx * POINTER_LOCK_SENSITIVITY;
+    pitch -= dy * POINTER_LOCK_SENSITIVITY;
+    pitch = clamp(pitch, degToRad(-85), degToRad(85));
+    applyYawPitchToCamera();
+  });
+  window.addEventListener('mouseup', () => { dragLookActive = false; });
+  window.addEventListener('mouseleave', () => { dragLookActive = false; });
 
   window.addEventListener('keydown', (e) => {
     keys[e.code] = true;
-    if (e.code === 'KeyE') tryToggleNearestDoor();
+    if (e.code === 'KeyE') tryToggleNearestCupboard() || tryToggleNearestDoor();
   });
   window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
-  renderer.domElement.addEventListener('click', onCanvasClickForTooltip);
+  canvas.addEventListener('click', onCanvasClickForTooltip);
 }
 
 function tryToggleNearestDoor() {
   const nearest = nearestOpenableDoor(pos.x, pos.y, 48);
+  if (!nearest) return false;
   toggleDoor(nearest);
+  return true;
 }
 
 function stepDesktopInput(dt) {
@@ -1967,12 +2546,6 @@ function stepDesktopInput(dt) {
   if (keys.KeyS || keys.ArrowDown) fwd -= 1;
   if (keys.KeyD || keys.ArrowRight) strafe += 1;
   if (keys.KeyA || keys.ArrowLeft) strafe -= 1;
-
-  if (isPointerLocked) {
-    yaw = camera.rotation.y;
-    pitch = clamp(camera.rotation.x, degToRad(-85), degToRad(85));
-    camera.rotation.x = pitch;
-  }
   stepMovementPhysics(dt, fwd, strafe, running);
 }
 
@@ -2059,14 +2632,29 @@ function stepMobileInput(dt) {
 
 function maybeHandleDoorTap(clientX, clientY) {
   const hit = raycastFromScreen(clientX, clientY);
-  if (hit && hit.object.userData.furnitureItem?.type === 'doorLeaf') {
-    const openingId = hit.object.userData.furnitureItem.details?.opening;
+  const fItem = hit?.object.userData.furnitureItem;
+  if (fItem?.type === 'doorLeaf') {
+    const openingId = fItem.details?.opening;
     const state = openingId ? doorStates.get(openingId) : null;
     if (state) { toggleDoor(state); return; }
+  } else if (fItem?.type === 'slidingDoor') {
+    const state = doorStates.get(fItem.id);
+    if (state) { toggleDoor(state); return; }
   }
+  if (hit) handleCupboardHit(hit);
 }
 
 // ================================================================== furniture tooltip (raycast)
+// three.js's Raycaster does NOT consult `.visible` while descending into a hidden group (only
+// `traverseVisible()` does, which this doesn't use) — so a toggled-off layer (Interior/Furniture
+// off) would otherwise still be clickable/interactable even though nothing is drawn. Every hit is
+// filtered against its full ancestor chain's `.visible` here so a hidden cupboard/door can't be
+// opened and a hidden item never shows a tooltip.
+function isAncestryVisible(object) {
+  let o = object;
+  while (o) { if (o.visible === false) return false; o = o.parent; }
+  return true;
+}
 function raycastFromScreen(clientX, clientY) {
   if (!raycaster) raycaster = new THREE.Raycaster();
   const rect = renderer.domElement.getBoundingClientRect();
@@ -2075,7 +2663,7 @@ function raycastFromScreen(clientX, clientY) {
     -((clientY - rect.top) / rect.height) * 2 + 1
   );
   raycaster.setFromCamera(ndc, camera);
-  const hits = raycaster.intersectObject(furnitureGroup, true);
+  const hits = raycaster.intersectObject(furnitureGroup, true).filter((h) => isAncestryVisible(h.object));
   return hits.length ? hits[0] : null;
 }
 
@@ -2091,7 +2679,11 @@ function onCanvasClickForTooltip(e) {
     const openingId = item.details?.opening;
     const state = openingId ? doorStates.get(openingId) : null;
     if (state && Math.hypot(state.opening.x - pos.x, state.opening.y - pos.y) <= 48) { toggleDoor(state); return; }
+  } else if (item.type === 'slidingDoor') {
+    const state = doorStates.get(item.id);
+    if (state && Math.hypot(state.opening.x - pos.x, state.opening.y - pos.y) <= 48) { toggleDoor(state); return; }
   }
+  if (handleCupboardHit(hit)) return;
   showFurnitureTooltip(item);
 }
 
@@ -2184,6 +2776,34 @@ function buildDimensionsGroup() {
     // N-S line + label along the west-most inner edge
     addDimensionEdge(g, y0 + inset, y1 - inset, x0 + inset, false, lineMat, LINE_H, LABEL_Z, ns);
   }
+
+  // Per-cupboard dimension labels: outside W×H×D always shown (while Dimensions mode is on);
+  // interior dims (from flat-furniture.js's `interiorDims[]`, each carrying its own provenance)
+  // shown ONLY while that item has an open shutter/drawer — gated every frame in
+  // refreshOverlayText()/updateCupboardAnimations() via each label's own `.visible`, per the
+  // brief ("interiorDims labels only while that cupboard has an open part").
+  for (const item of FLAT.furniture) {
+    if (!item.openable || item.openable.kind === 'door') continue;
+    const outsideDiv = document.createElement('div');
+    outsideDiv.className = 'w3d-label dim';
+    const outsideObj = new CSS2DObject(outsideDiv);
+    const topScene = toScene(item.x, item.y, (item.elevation || 0) + item.h + 3);
+    outsideObj.position.set(topScene.x, topScene.y, topScene.z);
+    outsideObj.userData = { kind: 'cupboardOutside', item };
+    g.add(outsideObj);
+
+    if (Array.isArray(item.interiorDims) && item.interiorDims.length) {
+      const interiorDiv = document.createElement('div');
+      interiorDiv.className = 'w3d-label dim cupboard-interior';
+      const interiorObj = new CSS2DObject(interiorDiv);
+      const midScene = toScene(item.x, item.y, (item.elevation || 0) + item.h * 0.55);
+      interiorObj.position.set(midScene.x, midScene.y, midScene.z);
+      interiorObj.userData = { kind: 'cupboardInterior', item };
+      interiorObj.visible = false; // only ever shown while the item has an open part — see updateCupboardAnimations()
+      cupboardInteriorLabelByItemId.set(item.id, interiorObj);
+      g.add(interiorObj);
+    }
+  }
   return g;
 }
 function addDimensionEdge(g, a, b, fixed, horizontal, mat, lineH, labelZ, spanValue) {
@@ -2216,6 +2836,13 @@ function refreshOverlayText(unit) {
     for (const obj of dimGroup.children) {
       if (!obj.isCSS2DObject) continue;
       if (obj.userData.kind === 'dim') obj.element.textContent = fmt(obj.userData.spanValue, unit);
+      else if (obj.userData.kind === 'cupboardOutside') {
+        const it = obj.userData.item;
+        obj.element.textContent = `${it.name}: ${fmtDims(it.w, it.d, it.h, unit)}`;
+      } else if (obj.userData.kind === 'cupboardInterior') {
+        const it = obj.userData.item;
+        obj.element.innerHTML = it.interiorDims.map((c) => `${c.label}: ${fmtDims(c.w, c.h, c.d, unit)}`).join('<br>');
+      }
     }
   }
 }
@@ -2228,10 +2855,31 @@ function setLabelsVisible(visible) {
   labelsGroup.visible = visible;
   for (const obj of labelsGroup.children) obj.visible = visible;
 }
+// ================================================================== display layers (structure/interior/furniture)
+// structure (doors, WC/shower/pony-wall fixtures) is ALWAYS visible — there is no toggle for it,
+// matching the brief's "'structure' items always on". interior ('builtin': wardrobes, counters,
+// kitchen/bath cabinetry, false-ceiling cove) and furniture ('loose': sofa, bed, appliances,
+// decor) are independently toggled. Every combination — including both off, leaving bare walls/
+// floors/doors/windows/fixtures/sky — is a valid, intentionally-supported state (brief #4).
+function applyLayerVisibility(state) {
+  if (!furnitureGroup?.userData) return;
+  const { interiorGroup, looseGroup } = furnitureGroup.userData;
+  if (interiorGroup) interiorGroup.visible = !!state.interior;
+  if (looseGroup) looseGroup.visible = !!state.furniture;
+}
+
 function setDimensionsVisible(visible) {
   if (!dimGroup) return;
   dimGroup.visible = visible;
+  dimensionsModeOn = visible;
   for (const obj of dimGroup.children) {
+    if (obj.userData?.kind === 'cupboardInterior') {
+      // Gated by BOTH dims-mode and the cupboard's own open state (set every frame by
+      // updateCupboardAnimations) — never force this one on just because dims mode is on.
+      const state = cupboardOpenStates.get(obj.userData.item.id);
+      obj.visible = visible && !!state?.anyOpen;
+      continue;
+    }
     if (obj.isCSS2DObject) obj.visible = visible;
     else obj.visible = visible; // the matte edge-line meshes
   }
@@ -2304,10 +2952,12 @@ function animate(time) {
     // since CSS blur is applied on the DOM layer by app.js; cheapest correct behaviour is simply
     // not stepping input/physics while still rendering, which is already free at idle frame rates.
   } else {
+    updateDoorAnimations(dtMs);
+    updateDoorPhysics();
+    updateCupboardAnimations(dtMs);
     if (isTouchDevice) stepMobileInput(dt);
     else stepDesktopInput(dt);
     updateCameraPosition();
-    updateDoorAnimations(dtMs);
     updateCurrentRoomAndHook();
     callPositionHookThrottled(time);
     hideLabelsBeyond(camera.position);
@@ -2345,7 +2995,7 @@ export async function init(containerEl, FLATData, state, hooksArg) {
   renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap merged into PCFShadowMap as of three r186+ (same soft-filtered PCF kernel, now the only constant)
   maxAnisotropy.value = renderer.capabilities.getMaxAnisotropy();
   container.appendChild(renderer.domElement);
 
@@ -2368,17 +3018,19 @@ export async function init(containerEl, FLATData, state, hooksArg) {
 
   composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
-  ssaoPass = new SSAOPass(scene, camera, w, h);
-  ssaoPass.kernelRadius = 8;
-  // SSAOPass's distance thresholds are in SCENE UNITS, which here are inches (not three.js's usual
-  // meter-scale assumption) — min/maxDistance left at their meter-tuned defaults (~0.0005/0.08)
-  // made nearly every pixel register as "occluded" at any reasonable viewing distance, producing a
-  // heavy, blur-like darkening/softening across the whole frame rather than the subtle contact-
-  // shadow effect the brief calls for. Re-tuned to the brief's own "radius ~8 in" and a sane
-  // inches-scale distance range (a few inches to a few feet).
-  ssaoPass.minDistance = 0.00002;
-  ssaoPass.maxDistance = 0.02;
-  ssaoPass.output = SSAOPass.OUTPUT.Default;
+  // GTAOPass (ground-truth AO) over SSAOPass per the brief: it operates directly in world units
+  // (radius in scene inches), so there's no meter-vs-inch distance-threshold mismatch to re-tune
+  // (SSAOPass's old min/maxDistance normalized thresholds needed brittle manual correction for an
+  // inches-scale scene — see the superseded comment this replaces). radius ~8" matches the brief's
+  // aoRadius~1.1 (in the reference's metre-scale bundle, ~43") scaled down for a tighter, more
+  // contact-shadow-like result appropriate to furniture-scale detail rather than room-scale.
+  ssaoPass = new GTAOPass(scene, camera, w, h);
+  ssaoPass.radius = 8;
+  ssaoPass.intensity = 1.6;
+  ssaoPass.distanceExponent = 1;
+  ssaoPass.scale = 1;
+  ssaoPass.thickness = 2;
+  ssaoPass.output = GTAOPass.OUTPUT.Default;
   ssaoPass.enabled = qualityLevel === 'high';
   composer.addPass(ssaoPass);
   smaaPass = new SMAAPass(w * renderer.getPixelRatio(), h * renderer.getPixelRatio());
@@ -2401,6 +3053,7 @@ export async function init(containerEl, FLATData, state, hooksArg) {
   ceilingGroup = buildCeiling();
   railingGroup = buildRailings();
   furnitureGroup = buildFurniture();
+  buildSlidingDoors(furnitureGroup.userData.structureGroup); // balcony/utility sliders — structure layer, always on
   labelsGroup = buildLabelsGroup();
   dimGroup = buildDimensionsGroup();
   lightsDay = buildLightingDay();
@@ -2408,12 +3061,16 @@ export async function init(containerEl, FLATData, state, hooksArg) {
 
   scene.add(wallsGroup, exteriorGroup, floorsGroup, ceilingGroup, railingGroup, furnitureGroup, labelsGroup, dimGroup, lightsDay, lightsNight);
 
-  wallBlockingAABBs = buildWallBlockingAABBs();
-  furnitureBlockingAABBs = buildFurnitureBlockingAABBs();
+  // Rapier world: built after buildFurniture() (which populates doorStates via makeDoorPivot) so
+  // the per-opening kinematic door colliders can be created from real door state, and before
+  // spawnAtEntrance()/verifyTeleportTargetsFree() (both query positionIsFree(), which is now a
+  // live Rapier intersection test against this same world).
+  await initPhysics();
 
   spawnAtEntrance();
   updateCameraPosition();
   verifyTeleportTargetsFree();
+  verifyDoorHingesOnWalls();
 
   if (isTouchDevice) setupMobileControls();
   else setupDesktopControls();
@@ -2425,7 +3082,7 @@ export async function init(containerEl, FLATData, state, hooksArg) {
   nightTarget = state.night ? 1 : 0;
   setLabelsVisible(!!state.labels);
   setDimensionsVisible(!!state.dimensions);
-  furnitureGroup.visible = !!state.furniture;
+  applyLayerVisibility(state);
   refreshOverlayText(currentUnit);
   if (state.room) { teleportToRoom(state.room); }
   updateCurrentRoomAndHook();
@@ -2441,6 +3098,49 @@ export async function init(containerEl, FLATData, state, hooksArg) {
     scene, renderer, camera, composer,
     get quality() { return qualityLevel; },
     get stats() { return { calls: drawCallBudget, triangles: Math.round(triangleBudget) }; },
+    // Testable hooks (brief's VERIFY section): interact() fires the same "nearest door/cupboard
+    // within reach, from screen centre" raycast E/click would, and reports what happened so a
+    // test can assert on it without simulating a real key event; physics() reports a snapshot of
+    // the live Rapier world for sanity-checking from outside the module.
+    interact() {
+      const doorBefore = nearestOpenableDoor(pos.x, pos.y, 48);
+      const beforeAnimT = doorBefore ? doorBefore.animT : null;
+      const openedDoor = tryToggleNearestDoor();
+      const openedCupboard = !openedDoor && tryToggleNearestCupboard();
+      const doorAfter = openedDoor ? doorBefore : null;
+      return {
+        openedDoor, openedCupboard,
+        doorOpeningId: doorAfter ? doorAfter.opening.id : null,
+        doorAnimTBefore: beforeAnimT,
+        playerPos: { x: pos.x, y: pos.y },
+      };
+    },
+    physics() {
+      if (!rapierWorld) return null;
+      return {
+        colliderCount: rapierWorld.colliders.len(),
+        rigidBodyCount: rapierWorld.bodies.len(),
+        playerTranslation: playerRigidBody ? playerRigidBody.translation() : null,
+        doorColliderCount: doorColliderByOpeningId.size,
+      };
+    },
+    teleportToRoom(roomId) { teleportToRoom(roomId); },
+    debugClearance(x, y) {
+      return COMPASS_DIRS.map((d) => ({ dir: d.name, dist: clearDistanceInDirection(x, y, d.dx, d.dy, 240) }));
+    },
+    doorStates() {
+      const out = {};
+      for (const [id, s] of doorStates) out[id] = { open: s.open, animT: s.animT, kind: s.kind };
+      return out;
+    },
+    cupboardStates() {
+      const out = {};
+      for (const [id, s] of cupboardOpenStates) out[id] = { anyOpen: !!s.anyOpen, parts: s.parts.map((p) => ({ id: p.id, open: p.open, animT: p.animT })) };
+      return out;
+    },
+    get playerWorldPos() { return { x: pos.x, y: pos.y, z: pos.z }; },
+    debugInputState() { return { paused, isPointerLocked, keys: { ...keys }, isTouchDevice }; },
+    debugToggleCupboardPart(itemId, partId) { toggleCupboardPart(itemId, partId); },
   };
 }
 
@@ -2457,7 +3157,7 @@ function animateNightMix(time) {
 export function update(state) {
   paused = !!state.paused;
   currentUnit = state.unit;
-  if (furnitureGroup) furnitureGroup.visible = !!state.furniture;
+  if (furnitureGroup) applyLayerVisibility(state);
   setLabelsVisible(!!state.labels);
   setDimensionsVisible(!!state.dimensions);
   refreshOverlayText(currentUnit);

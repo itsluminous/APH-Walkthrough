@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Adarsh Park Heights — 3 BHK Type D Viewer</title>
+<!-- Inline data-URI favicon: avoids a /favicon.ico 404 (the brief's "zero console errors" bar
+     treats a 404 network log as a console error) without shipping a separate binary asset. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%230d0e10'/%3E%3Cpath d='M50 18 L82 44 L82 86 L18 86 L18 44 Z' fill='none' stroke='%23e0552d' stroke-width='7'/%3E%3C/svg%3E">
+
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
@@ -319,8 +323,12 @@
             <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Room labels</span></span>
             <kbd>L</kbd>
           </button>
+          <button id="toggleInterior" class="toggle-row" aria-pressed="true">
+            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Interior (built-in)</span></span>
+            <kbd>I</kbd>
+          </button>
           <button id="toggleFurniture" class="toggle-row" aria-pressed="true">
-            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Furniture</span></span>
+            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Furniture (loose)</span></span>
             <kbd>F</kbd>
           </button>
           <button id="toggleUnits" class="toggle-row" aria-pressed="false">
@@ -348,12 +356,14 @@
       <table class="key-legend">
         <tr><td><span class="key-combo"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span></td><td>Move</td></tr>
         <tr><td><kbd>Shift</kbd></td><td>Run</td></tr>
+        <tr><td><kbd>E</kbd></td><td>Open / close door or cupboard</td></tr>
         <tr><td><kbd>Esc</kbd></td><td>Pause</td></tr>
         <tr><td><kbd>M</kbd></td><td>Floor plan</td></tr>
         <tr><td><kbd>N</kbd></td><td>Day / night</td></tr>
         <tr><td><kbd>T</kbd></td><td>Dimensions</td></tr>
         <tr><td><kbd>L</kbd></td><td>Room labels</td></tr>
-        <tr><td><kbd>F</kbd></td><td>Toggle furniture</td></tr>
+        <tr><td><kbd>I</kbd></td><td>Toggle interior (built-in)</td></tr>
+        <tr><td><kbd>F</kbd></td><td>Toggle furniture (loose)</td></tr>
         <tr><td><kbd>U</kbd></td><td>Cycle units</td></tr>
       </table>
     </div>
@@ -363,7 +373,8 @@
   <div id="view2dOverlay" aria-hidden="true">
     <div id="plan2dBar" role="toolbar" aria-label="Floor plan controls">
       <button id="btnBackToWalk" class="btn" title="Back to walkthrough">← Walkthrough</button>
-      <button id="btnFurniture" class="btn" aria-pressed="true" title="Toggle furniture visibility">Furniture</button>
+      <button id="btnInterior" class="btn" aria-pressed="true" title="Toggle built-in furniture visibility">Interior</button>
+      <button id="btnFurniture" class="btn" aria-pressed="true" title="Toggle loose furniture visibility">Furniture</button>
       <button id="btnDimensions" class="btn" aria-pressed="false" title="Toggle dimension labels">Dimensions</button>
       <button id="btnUnits" class="btn" title="Cycle units: ft-in / inches / mm">Units: ft-in</button>
       <select id="roomSelect" class="btn" title="Jump to room">
@@ -388,14 +399,6 @@
   </div>
 </div>
 
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
-  }
-}
-</script>
-<script type="module" src="./app.js"></script>
+<script type="module" src="/src/main.js"></script>
 </body>
 </html>

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Adarsh Park Heights — 3 BHK Type D Viewer</title>
+<!-- Inline data-URI favicon: avoids a /favicon.ico 404 (the brief's "zero console errors" bar
+     treats a 404 network log as a console error) without shipping a separate binary asset. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%230d0e10'/%3E%3Cpath d='M50 18 L82 44 L82 86 L18 86 L18 44 Z' fill='none' stroke='%23e0552d' stroke-width='7'/%3E%3C/svg%3E">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>:root{--bg:#0d0e10;--fg:#f4f1ea;--fg-dim:#f4f1ea9e;--fg-faint:#f4f1ea61;--hairline:#f4f1ea24;--hairline-strong:#f4f1ea3d;--accent:#e0552d;--accent-dim:#e0552d2e;--panel-bg:#141517b8;--panel-blur:blur(8px);--touch:44px;--prov-measured:#3ba55d;--prov-brochure:#e0a526;--prov-derived:#9aa0a6;--fade:.35s ease}*{box-sizing:border-box}html,body{background:var(--bg);width:100%;height:100%;color:var(--fg);-webkit-font-smoothing:antialiased;margin:0;padding:0;font-family:Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;overflow:hidden}h1,h2,h3{letter-spacing:-.02em;margin:0;font-weight:500}button{font-family:inherit}kbd{min-width:20px;color:var(--fg);border:1px solid var(--hairline-strong);border-bottom:2px solid var(--hairline-strong);background:#f4f1ea0f;border-radius:4px;justify-content:center;align-items:center;padding:2px 6px;font-family:JetBrains Mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;font-weight:500;line-height:1.4;display:inline-flex}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}#app{position:fixed;inset:0}#view3d{transition:filter var(--fade);background:#05060a;position:absolute;inset:0}#view3d.is-blurred{filter:blur(14px)brightness(.55)saturate(.85)}.placeholder-msg{color:var(--fg-dim);text-align:center;background:#05060a;justify-content:center;align-items:center;padding:24px;font-size:14px;display:flex;position:absolute;inset:0}#view2dOverlay{z-index:60;opacity:0;visibility:hidden;pointer-events:none;transition:opacity var(--fade);background:#0d0e10;flex-direction:column;display:flex;position:fixed;inset:0}#view2dOverlay.is-open{opacity:1;visibility:visible;pointer-events:auto}#view2d{flex:auto;min-height:0;position:relative}#plan2dBar{padding:10px 14px;padding-top:max(10px, env(safe-area-inset-top));background:var(--panel-bg);-webkit-backdrop-filter:var(--panel-blur);border-bottom:1px solid var(--hairline);flex-wrap:wrap;flex:none;align-items:center;gap:8px;display:flex}.btn{min-height:var(--touch);min-width:var(--touch);border:1px solid var(--hairline-strong);color:var(--fg);cursor:pointer;transition:background var(--fade), border-color var(--fade);background:#f4f1ea0d;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:500}.btn:hover{background:#f4f1ea1a}.btn[aria-pressed=true]{background:var(--accent-dim);border-color:var(--accent);color:var(--fg)}.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff8f4;font-weight:600}.btn-primary:hover{background:#ea633a}.btn-icon{border-radius:999px;justify-content:center;align-items:center;min-width:36px;min-height:36px;padding:0;font-size:15px;display:inline-flex}select.btn{appearance:none;max-width:190px}#plan2dBar .spacer{flex:auto;min-width:0}.legend{color:var(--fg-dim);flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;display:flex}.legend .chip{border:1px solid var(--hairline);background:#f4f1ea0d;border-radius:999px;align-items:center;gap:5px;padding:3px 9px;display:flex}.legend .dot{border-radius:50%;flex:none;width:8px;height:8px;display:inline-block}.legend .dot.measured{background:var(--prov-measured)}.legend .dot.brochure{background:var(--prov-brochure)}.legend .dot.derived{background:var(--prov-derived)}@media (width<=640px){.legend{order:10;width:100%}#plan2dBar .spacer{display:none}}#pauseCard{z-index:50;opacity:1;visibility:visible;pointer-events:auto;transition:opacity var(--fade), visibility var(--fade);background:#0d0e1059;justify-content:center;align-items:center;padding:24px;display:flex;position:fixed;inset:0}#pauseCard.is-hidden{opacity:0;visibility:hidden;pointer-events:none}#pauseCardPanel{background:var(--panel-bg);width:100%;max-width:440px;-webkit-backdrop-filter:var(--panel-blur);border:1px solid var(--hairline);border-radius:16px;padding:32px 30px;box-shadow:0 24px 60px #00000080}.eyebrow{letter-spacing:.12em;text-transform:uppercase;color:var(--accent);margin-bottom:10px;font-size:11px;font-weight:600}#pauseCardPanel h1{margin-bottom:8px;font-size:28px}.pause-hint{color:var(--fg-dim);margin-bottom:22px;font-size:13px;line-height:1.5}.pause-actions{flex-wrap:wrap;gap:10px;margin-bottom:24px;display:flex}.pause-actions .btn{text-align:center;flex:auto;justify-content:center;align-items:center;display:inline-flex}table.key-legend{border-collapse:collapse;width:100%;font-size:12px}table.key-legend td{border-top:1px solid var(--hairline);vertical-align:middle;padding:6px 0}table.key-legend td:first-child{white-space:nowrap;width:1%;padding-right:14px}table.key-legend td:last-child{color:var(--fg-dim)}table.key-legend tr:first-child td{border-top:none}.key-combo{align-items:center;gap:3px;display:inline-flex}#hud{z-index:20;pointer-events:none;opacity:1;transition:opacity var(--fade);position:absolute;inset:0}#hud.is-hidden{opacity:0}#hud>*{pointer-events:auto}#roomBar{letter-spacing:.04em;text-transform:uppercase;color:var(--fg);background:var(--panel-bg);-webkit-backdrop-filter:var(--panel-blur);border:1px solid var(--hairline);white-space:nowrap;text-overflow:ellipsis;pointer-events:none;border-radius:999px;max-width:calc(100vw - 32px);padding:7px 18px;font-size:11px;font-weight:700;position:absolute;top:18px;left:50%;overflow:hidden;transform:translate(-50%)}#crosshair{pointer-events:none;background:#fff;border-radius:50%;width:5px;height:5px;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 1.5px #0000008c,0 0 6px #0000004d}#topLeftControls{gap:8px;display:flex;position:absolute;top:14px;left:14px}#topLeftControls .btn-icon{background:var(--panel-bg);-webkit-backdrop-filter:var(--panel-blur);border-color:var(--hairline)}#settingsWrap{position:absolute;top:14px;right:14px}#settingsDetails>summary{cursor:pointer;color:var(--fg);background:var(--panel-bg);-webkit-backdrop-filter:var(--panel-blur);border:1px solid var(--hairline);border-radius:999px;align-items:center;gap:6px;padding:8px 14px;font-size:12px;font-weight:600;list-style:none;display:inline-flex}#settingsDetails>summary::-webkit-details-marker{display:none}#settingsDetails>summary:after{content:"⚙";font-size:13px}#settingsPanel{background:var(--panel-bg);width:240px;-webkit-backdrop-filter:var(--panel-blur);border:1px solid var(--hairline);border-radius:12px;margin-top:8px;padding:8px;box-shadow:0 18px 44px #00000073}.toggle-row{width:100%;color:var(--fg);text-align:left;cursor:pointer;background:0 0;border:none;border-radius:8px;justify-content:space-between;align-items:center;padding:8px 10px;font-size:12.5px;font-weight:500;display:flex}.toggle-row:hover{background:#f4f1ea0f}.toggle-row[aria-pressed=true] .toggle-dot{background:var(--accent);border-color:var(--accent)}.toggle-row[aria-pressed=true] .toggle-label{color:var(--fg)}.toggle-left{align-items:center;gap:9px;display:flex}.toggle-dot{border:1px solid var(--hairline-strong);background:0 0;border-radius:50%;flex:none;width:9px;height:9px}.toggle-label{color:var(--fg-dim)}#minimapWrap{border:1px solid var(--hairline);background:var(--panel-bg);width:210px;height:210px;-webkit-backdrop-filter:var(--panel-blur);cursor:pointer;border-radius:14px;position:absolute;bottom:18px;right:18px;overflow:hidden;box-shadow:0 10px 34px #00000073}#minimapWrap:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.w3d-joy-zone{pointer-events:none;width:140px;height:140px;position:absolute;bottom:18px;left:18px}#helpOverlay{z-index:100;opacity:0;visibility:hidden;pointer-events:none;transition:opacity var(--fade), visibility var(--fade);background:#050608c7;justify-content:center;align-items:center;padding:20px;display:flex;position:fixed;inset:0}#helpOverlay.is-open{opacity:1;visibility:visible;pointer-events:auto}#helpPanel{color:var(--fg);border:1px solid var(--hairline);background:#15161a;border-radius:14px;width:100%;max-width:560px;max-height:85vh;padding:24px 26px;position:relative;overflow-y:auto}#helpPanel h2{margin-bottom:4px;font-size:18px}#helpPanel h3{color:var(--fg-dim);text-transform:uppercase;letter-spacing:.06em;margin:18px 0 8px;font-size:13px}#helpPanel p,#helpPanel li{color:#f4f1ead1;font-size:13px;line-height:1.55}#helpPanel ul{margin:4px 0;padding-left:18px}#helpPanel a{color:var(--accent)}#helpClose{border:1px solid var(--hairline-strong);min-width:32px;min-height:32px;color:var(--fg);cursor:pointer;background:#f4f1ea0f;border-radius:8px;font-size:15px;position:absolute;top:14px;right:14px}.caveat{color:#e8d89a;background:#e0a52614;border:1px solid #e0a5264d;border-radius:10px;margin-top:16px;padding:12px 14px;font-size:12px;line-height:1.5}.view-hidden{display:none!important}@media (width<=480px){#pauseCardPanel{padding:24px 20px}#pauseCardPanel h1{font-size:22px}#roomBar{max-width:calc(100vw - 110px);padding:6px 12px;font-size:10px}#minimapWrap{width:150px;height:150px;bottom:12px;right:12px}.w3d-joy-zone{width:110px;height:110px;bottom:12px;left:12px}#settingsWrap{top:10px;right:10px}#settingsPanel{width:210px}#settingsDetails>summary .settings-label{display:none}#topLeftControls{top:10px;left:10px}}</style>
+  <script type="module" crossorigin src="./assets/index-BbNQm_uP.js"></script>
+</head>
+<body>
+<div id="app">
+
+  <!-- ====== 3D stage (always mounted once entered; blurred behind the pause card) ====== -->
+  <div id="view3d"><div class="placeholder-msg">Loading walkthrough…</div></div>
+
+  <!-- ====== In-game HUD ====== -->
+  <div id="hud" class="is-hidden" aria-hidden="true">
+    <div id="roomBar">Type D</div>
+    <div id="crosshair"></div>
+
+    <div id="topLeftControls">
+      <button id="btnPause" class="btn btn-icon" title="Pause" aria-label="Pause">≡</button>
+      <button id="btnHelp" class="btn btn-icon" title="Help" aria-label="Help">?</button>
+    </div>
+
+    <div id="settingsWrap">
+      <details id="settingsDetails">
+        <summary><span class="settings-label">Settings</span></summary>
+        <div id="settingsPanel">
+          <button id="toggleNight" class="toggle-row" aria-pressed="false">
+            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Day / night</span></span>
+            <kbd>N</kbd>
+          </button>
+          <button id="toggleDimensions" class="toggle-row" aria-pressed="false">
+            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Dimensions</span></span>
+            <kbd>T</kbd>
+          </button>
+          <button id="toggleLabels" class="toggle-row" aria-pressed="false">
+            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Room labels</span></span>
+            <kbd>L</kbd>
+          </button>
+          <button id="toggleInterior" class="toggle-row" aria-pressed="true">
+            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Interior (built-in)</span></span>
+            <kbd>I</kbd>
+          </button>
+          <button id="toggleFurniture" class="toggle-row" aria-pressed="true">
+            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label">Furniture (loose)</span></span>
+            <kbd>F</kbd>
+          </button>
+          <button id="toggleUnits" class="toggle-row" aria-pressed="false">
+            <span class="toggle-left"><span class="toggle-dot"></span><span class="toggle-label" id="unitsLabel">Units: ft-in</span></span>
+            <kbd>U</kbd>
+          </button>
+        </div>
+      </details>
+    </div>
+
+    <div id="minimapWrap" title="Open floor plan" role="button" tabindex="0" aria-label="Open floor plan"></div>
+    <div class="w3d-joy-zone"></div>
+  </div>
+
+  <!-- ====== Pause card (landing) ====== -->
+  <div id="pauseCard">
+    <div id="pauseCardPanel">
+      <div class="eyebrow">Adarsh Park Heights · 3 BHK Type D</div>
+      <h1>Walkthrough</h1>
+      <p class="pause-hint">A dimensionally-accurate first-person tour of the flat, built from the architect's plan and the designer's own site measurements.</p>
+      <div class="pause-actions">
+        <button id="btnEnter" class="btn btn-primary">Enter walkthrough</button>
+        <button id="btnOpenPlan" class="btn">Open floor plan</button>
+      </div>
+      <table class="key-legend">
+        <tr><td><span class="key-combo"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span></td><td>Move</td></tr>
+        <tr><td><kbd>Shift</kbd></td><td>Run</td></tr>
+        <tr><td><kbd>E</kbd></td><td>Open / close door or cupboard</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>Pause</td></tr>
+        <tr><td><kbd>M</kbd></td><td>Floor plan</td></tr>
+        <tr><td><kbd>N</kbd></td><td>Day / night</td></tr>
+        <tr><td><kbd>T</kbd></td><td>Dimensions</td></tr>
+        <tr><td><kbd>L</kbd></td><td>Room labels</td></tr>
+        <tr><td><kbd>I</kbd></td><td>Toggle interior (built-in)</td></tr>
+        <tr><td><kbd>F</kbd></td><td>Toggle furniture (loose)</td></tr>
+        <tr><td><kbd>U</kbd></td><td>Cycle units</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <!-- ====== 2D floor-plan overlay ====== -->
+  <div id="view2dOverlay" aria-hidden="true">
+    <div id="plan2dBar" role="toolbar" aria-label="Floor plan controls">
+      <button id="btnBackToWalk" class="btn" title="Back to walkthrough">← Walkthrough</button>
+      <button id="btnInterior" class="btn" aria-pressed="true" title="Toggle built-in furniture visibility">Interior</button>
+      <button id="btnFurniture" class="btn" aria-pressed="true" title="Toggle loose furniture visibility">Furniture</button>
+      <button id="btnDimensions" class="btn" aria-pressed="false" title="Toggle dimension labels">Dimensions</button>
+      <button id="btnUnits" class="btn" title="Cycle units: ft-in / inches / mm">Units: ft-in</button>
+      <select id="roomSelect" class="btn" title="Jump to room">
+        <option value="">Jump to room…</option>
+      </select>
+      <div class="spacer"></div>
+      <div class="legend" aria-label="Dimension provenance legend">
+        <span class="chip"><span class="dot measured"></span>measured</span>
+        <span class="chip"><span class="dot brochure"></span>brochure</span>
+        <span class="chip"><span class="dot derived"></span>derived / inferred / estimated</span>
+      </div>
+    </div>
+    <div id="view2d"><div class="placeholder-msg">Loading 2D plan…</div></div>
+  </div>
+
+</div>
+
+<div id="helpOverlay" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+  <div id="helpPanel">
+    <button id="helpClose" aria-label="Close help">&times;</button>
+    <div id="helpContent"><h2 id="helpTitle">Help</h2><p>Loading…</p></div>
+  </div>
+</div>
+
+</body>
+</html>
