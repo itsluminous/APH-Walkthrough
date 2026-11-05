@@ -1,14 +1,14 @@
 {
   "_comment": "Semantic texture/HDRI keys for the APH walkthrough. All assets are CC0, sourced from Poly Haven (polyhaven.com) at 1k resolution. uvRepeatInches is the physical tile/plank size to divide world-unit (inch-based) UVs by, so textures tile at real-world scale instead of stretching across a wall/floor. 'cream' is intentionally procedural (null) -- no CC0 match close enough to a plain cream matte finish was found in the Poly Haven catalog as of this fetch.",
   "floorTile": {
-    "polyhavenName": "large_floor_tiles_02",
-    "description": "Light-grey vitrified floor tile -- used for living/dining/foyer floors.",
+    "polyhavenName": "laminate_floor_02",
+    "description": "Recipe-confirmed texture (spec/72-reference-recipe.md Sec.3): the ONLY floor PBR set the reference bundle fetches besides oak_veneer_01 -- used here for living/dining/foyer/kitchen tile floors in place of the previous large_floor_tiles_02 stand-in, matching the reference parameter-for-parameter.",
     "license": "CC0",
-    "sourceUrl": "https://polyhaven.com/a/large_floor_tiles_02",
+    "sourceUrl": "https://polyhaven.com/a/laminate_floor_02",
     "maps": {
-      "diffuse": "textures/large_floor_tiles_02/large_floor_tiles_02_diff_1k.jpg",
-      "normal": "textures/large_floor_tiles_02/large_floor_tiles_02_nor_gl_1k.jpg",
-      "arm": "textures/large_floor_tiles_02/large_floor_tiles_02_arm_1k.jpg"
+      "diffuse": "ref/textures/laminate_floor_02/laminate_floor_02_diff.jpg",
+      "normal": "ref/textures/laminate_floor_02/laminate_floor_02_nor_gl.jpg",
+      "arm": "ref/textures/laminate_floor_02/laminate_floor_02_arm.jpg"
     },
     "normalFormat": "OpenGL (nor_gl -- Y+ up, matches three.js default)",
     "armChannels": "R=AO, G=Roughness, B=Metalness",
@@ -169,12 +169,12 @@
     "uvRepeatInches": 18
   },
   "skyHdr": {
-    "polyhavenName": "kloofendal_48d_partly_cloudy_puresky",
-    "description": "Outdoor partly-cloudy sky HDRI -- used for Day mode environment lighting and visible through the balcony opening.",
+    "polyhavenName": "sky (recipe-confirmed /hdri/sky.hdr)",
+    "description": "The reference's own sky HDR (spec/72 Sec.5/Sec.3 texture_files_real), reused verbatim per the task's CC0 asset-reuse rule -- used for Day mode scene.background (background_mode:'only', backgroundIntensity 1.5, backgroundRotation [0,PI*.62,0]) and PMREM env lighting.",
     "license": "CC0",
-    "sourceUrl": "https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky",
-    "file": "hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr",
-    "resolution": "1k"
+    "sourceUrl": "https://aph-04.pages.dev/hdri/sky.hdr",
+    "file": "ref/hdri/sky.hdr",
+    "resolution": "source"
   },
   "studioHdr": {
     "polyhavenName": "studio_small_09",

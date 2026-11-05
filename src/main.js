@@ -70,6 +70,18 @@ const hooks = {
   onPosition(x, y, yawRad) {
     if (minimap) minimap.setPlayer(x, y, yawRad);
   },
+  // Reference prompt (spec/72 §2/§7): "<kbd>E</kbd> open/close" shown only while a raycast from
+  // screen centre hits an openable (door/shutter/drawer) within interact range. scene.js polls
+  // this at the recipe's own ~0.1s cadence and calls with null when nothing is in range.
+  onPrompt(text) {
+    if (!interactPromptEl) return;
+    if (text) {
+      interactPromptTextEl.textContent = text;
+      interactPromptEl.style.display = '';
+    } else {
+      interactPromptEl.style.display = 'none';
+    }
+  },
 };
 
 // ---------------------------------------------------------------- DOM refs
@@ -80,6 +92,9 @@ const hudEl = document.getElementById('hud');
 const pauseCardEl = document.getElementById('pauseCard');
 const roomBarEl = document.getElementById('roomBar');
 const minimapWrapEl = document.getElementById('minimapWrap');
+const minimapRoomLabelEl = document.getElementById('minimapRoomLabel');
+const interactPromptEl = document.getElementById('interactPrompt');
+const interactPromptTextEl = document.getElementById('interactPromptText');
 
 const btnEnter = document.getElementById('btnEnter');
 const btnOpenPlan = document.getElementById('btnOpenPlan');
@@ -130,15 +145,18 @@ function roomName(id) {
 
 function setRoomBarText(roomId) {
   const name = roomName(roomId);
-  roomBarEl.textContent = name ? `Type D · ${name}` : 'Type D';
+  const text = name ? `Type D · ${name}` : 'Type D';
+  roomBarEl.textContent = text;
+  if (minimapRoomLabelEl) minimapRoomLabelEl.textContent = text;
 }
 
 // ---------------------------------------------------------------- sync UI from state
 function syncUI() {
-  // 3D stage blur + HUD + pause card visibility
+  // 3D stage blur + HUD + pause card visibility. reference.css's own class for showing/hiding
+  // .overlay is "hidden" (not our old "is-hidden") — see .overlay.hidden in src/ui/reference.css.
   const showingPause = state.paused && state.view === '3d';
   view3dEl.classList.toggle('is-blurred', showingPause);
-  pauseCardEl.classList.toggle('is-hidden', !showingPause);
+  pauseCardEl.classList.toggle('hidden', !showingPause);
   hudEl.classList.toggle('is-hidden', state.view !== '3d' || state.paused);
   hudEl.setAttribute('aria-hidden', String(state.view !== '3d' || state.paused));
 
@@ -147,12 +165,16 @@ function syncUI() {
   view2dOverlayEl.classList.toggle('is-open', showingPlan);
   view2dOverlayEl.setAttribute('aria-hidden', String(!showingPlan));
 
-  // settings pill toggles
-  toggleNight.setAttribute('aria-pressed', String(state.night));
-  toggleDimensions.setAttribute('aria-pressed', String(state.dimensions));
-  toggleLabels.setAttribute('aria-pressed', String(state.labels));
-  toggleInterior.setAttribute('aria-pressed', String(state.interior));
-  toggleFurniture.setAttribute('aria-pressed', String(state.furniture));
+  // settings pill toggles — reference.css styles the pressed state via a plain ".on" class on
+  // the button (`.toggles button.on`), not `aria-pressed`; keep aria-pressed too for a11y, it's
+  // just not what the reference stylesheet keys its look off.
+  for (const [btn, on] of [
+    [toggleNight, state.night], [toggleDimensions, state.dimensions], [toggleLabels, state.labels],
+    [toggleInterior, state.interior], [toggleFurniture, state.furniture],
+  ]) {
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+  }
   unitsLabel.textContent = `Units: ${UNIT_LABEL[state.unit]}`;
 
   // 2D overlay toolbar toggles (shared state fields)

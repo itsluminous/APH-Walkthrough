@@ -45,6 +45,7 @@ export function createMinimap(container, FLAT) {
 
   const svg = svgEl('svg', {
     width: '100%', height: '100%',
+    class: 'plan', // matches reference.css's ".minimap .plan" / ".plan text.here" selectors
     viewBox: `0 0 ${viewW} ${viewH}`,
     style: 'display:block;', 'aria-hidden': 'true',
   });
@@ -87,7 +88,7 @@ export function createMinimap(container, FLAT) {
       x: cx, y: cy,
       'text-anchor': 'middle', 'dominant-baseline': 'middle',
       'font-size': 14, 'font-family': "'Inter', sans-serif", 'font-weight': 600,
-      fill: 'rgba(42,44,48,.28)', 'data-room': room.id,
+      class: 'room-label', 'data-room': room.id,
     });
     t.textContent = room.name;
     gNames.appendChild(t);
@@ -106,7 +107,12 @@ export function createMinimap(container, FLAT) {
   playerGroup.appendChild(tri);
   gPlayer.appendChild(playerGroup);
 
+  // container (#minimapWrap) already holds a `.room` label div in the reference DOM structure
+  // (spec/72 §7: `.minimap` > `.room` text child + `svg.plan` + ... ) — preserve it rather than
+  // wiping it out, so main.js's room-bar text (written into that div) survives this init.
+  const existingRoomLabel = container.querySelector('.room');
   container.innerHTML = '';
+  if (existingRoomLabel) container.appendChild(existingRoomLabel);
   container.appendChild(svg);
 
   function resize() {
@@ -136,11 +142,11 @@ export function createMinimap(container, FLAT) {
   function setRoom(id) {
     if (id === currentRoomId) return;
     if (currentRoomId && nameNodes.has(currentRoomId)) {
-      nameNodes.get(currentRoomId).setAttribute('fill', 'rgba(42,44,48,.28)');
+      nameNodes.get(currentRoomId).classList.remove('here');
     }
     currentRoomId = id;
     if (id && nameNodes.has(id)) {
-      nameNodes.get(id).setAttribute('fill', '#e0552d');
+      nameNodes.get(id).classList.add('here');
     }
   }
 

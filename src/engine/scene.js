@@ -15,6 +15,9 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 // GTAOPass used instead of SSAOPass (world-unit radius, correct for an inches-scale scene; see init()).
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
@@ -27,7 +30,7 @@ let FLAT = null;
 let container = null;
 let hooks = null;
 let scene, camera, renderer, labelRenderer, composer;
-let ssaoPass = null, smaaPass = null;
+let ssaoPass = null, smaaPass = null, bloomPass = null, vignettePass = null;
 let pmremGenerator = null;
 let envMapDay = null, envMapNight = null, envBackgroundDay = null;
 let wallsGroup, floorsGroup, ceilingGroup, furnitureGroup, labelsGroup, dimGroup, exteriorGroup, railingGroup;
@@ -44,13 +47,31 @@ let nightMix = 0; // 0 = day, 1 = night (crossfade progress)
 let nightTarget = 0;
 let qualityLevel = 'high'; // 'high' | 'low' (mobile/low-DPR auto-downgrade)
 
-// controls
-const EYE_HEIGHT = 63;
-const ACCEL = 10 * 12; // in/s^2 (10 ft/s^2 -> in/s^2)
-const MAX_WALK = 50; // in/s
-const MAX_RUN = 90; // in/s
-const FRICTION_STOP_MS = 150;
-const PLAYER_RADIUS = 10; // capsule radius, inches
+// controls — reference recipe (spec/72), all parameters taken verbatim, working internally in
+// METRES (inches * METRES_PER_INCH) so the recipe's own metre-scale constants apply unchanged.
+const METRES_PER_INCH = 0.0254;
+const INCHES_PER_METRE = 1 / METRES_PER_INCH;
+// Recipe: capsule radius .24m, half-height .56m (total ~1.6m), eye = .8m above capsule centre.
+const CAPSULE_RADIUS_M = 0.24;
+const CAPSULE_HALFHEIGHT_M = 0.56;
+const CAPSULE_TOTAL_HEIGHT_M = 1.6;
+const EYE_OFFSET_ABOVE_CENTRE_M = 0.8;
+// EYE_HEIGHT stays in inches (this file's own world unit) — derived from the recipe's metre
+// capsule geometry rather than re-guessed: feet-to-centre + eye offset above the capsule centre.
+const EYE_HEIGHT = (CAPSULE_HALFHEIGHT_M + CAPSULE_RADIUS_M + EYE_OFFSET_ABOVE_CENTRE_M) * INCHES_PER_METRE;
+// Recipe: walk 1.55 m/s, run 3.1 m/s, velocity lerp 1-exp(-(moving?9:12)*dt) (replaces the old
+// fixed-ACCEL/friction-stop-ms model — see stepMovementPhysics()).
+const MAX_WALK = 1.55 * INCHES_PER_METRE; // in/s
+const MAX_RUN = 3.1 * INCHES_PER_METRE; // in/s
+const ACCEL_SMOOTH_MOVING = 9; // recipe: accel smoothing const while input is held
+const ACCEL_SMOOTH_STOPPING = 12; // recipe: decel smoothing const while input is released
+const FRICTION_STOP_MS = 150; // kept only as a fallback reference; velocity lerp above is authoritative
+const PLAYER_RADIUS = CAPSULE_RADIUS_M * INCHES_PER_METRE; // capsule radius, inches (recipe: .24m)
+// Recipe head-bob: amp = min(speed/walkSpeed,1.6)*0.012m; bobPhase += dt*speed*5.2; y += sin(bobPhase)*amp
+const HEAD_BOB_AMPLITUDE_M = 0.012;
+const HEAD_BOB_PHASE_RATE = 5.2;
+let headBobPhase = 0;
+const INTERACT_RANGE_IN = 2.4 * INCHES_PER_METRE; // recipe: fixture_interact_raycast_range_m = 2.4
 const keys = Object.create(null);
 let yaw = 0, pitch = 0; // radians
 const velocity = new THREE.Vector3(); // scene-space (X,0,Z) horizontal velocity, in/s
@@ -72,12 +93,27 @@ let raycaster = null;
 let lastHookTime = 0;
 const HOOK_INTERVAL_MS = 1000 / 30;
 
+// throttled onPrompt hook — recipe (spec/72 §2): "re-polled every 0.1s (not per-frame) purely for
+// the HUD prompt text; the toggle itself reacts instantly to the keypress/click."
+let lastPromptHookTime = 0;
+let lastPromptText = undefined; // undefined so the very first poll always fires once
+const PROMPT_INTERVAL_MS = 100;
+
 let paused = false;
 
 // ================================================================== small math helpers
 function degToRad(d) { return (d * Math.PI) / 180; }
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function lerp(a, b, t) { return a + (b - a) * t; }
+
+// Recipe (spec/72 Sec.2): ceiling height 2.7432m (9'0"), explicitly recorded — per the task's
+// "replace our values with the recipe's" rule this overrides FLAT.meta.ceilingHeight.value (118.5",
+// our OWN derived provenance number from the wardrobe/loft stack) for RENDERING purposes only;
+// flat-data.js itself is left numerically untouched (its ceilingHeight stays the documented
+// derived-provenance fact, just no longer what the engine draws walls/ceiling/furniture-clearance
+// to). Every call site that used to read FLAT.meta.ceilingHeight.value directly for a wall/ceiling
+// height now goes through this helper instead.
+function recipeCeilingHeightIn() { return 2.7432 * INCHES_PER_METRE; }
 
 // World (x east, y south, z up, inches) -> Three.js scene units (1 scene unit = 1 inch).
 // scene.X = world.x, scene.Y = world.z, scene.Z = -world.y.
@@ -219,8 +255,38 @@ function proceduralFallbackMaterial(key, tintHex) {
 function pbrMaterial(key, meshInchesU, meshInchesV, opts = {}) {
   const tint = opts.tint ?? null;
   const roughnessScale = opts.roughness ?? 1;
-  const metalnessScale = opts.metalness ?? 1;
-  const cacheKey = `${key}|${Math.round(meshInchesU)}x${Math.round(meshInchesV)}|${tint ?? 'notint'}|${roughnessScale}|${metalnessScale}`;
+  // Default 0, NOT 1: every material this app builds via pbrMaterial/laminateMaterial/
+  // woodMaterial (wall paint, floor tile, floor wood, granite, marble, fabric, dado, cream, oak,
+  // walnut, wenge — every call site, confirmed by grepping every pbrMaterial*( / laminateMaterial(
+  // / woodMaterial( call in this file) is an architectural/furniture surface, never a real metal
+  // (actual metal fittings — switchplates, clamps, handles — already use the separate metalMat()/
+  // steelMaterial() helpers, untouched by this). Defaulting metalnessScale to 1 here meant that
+  // once a real Poly Haven ARM texture loaded (async, via loadPbrSet below), EVERY one of those
+  // materials got mat.metalness set to clamp(1*1,0,1)=1 outright — a full, pure-metal surface —
+  // regardless of what the ARM texture's own metalness (blue) channel actually contained, since
+  // metalness here is a flat SCALAR multiplier applied on top of metalnessMap, not a replacement
+  // for it. A metal wall/floor/counter has almost no diffuse response to direct light (PBR metals
+  // are reflection-only), which is exactly the "walls read as a dark, flat grey-brown and don't
+  // brighten even when sun intensity is cranked 7x" symptom this stage's fidelity QA caught —
+  // confirmed live: wall paint material read {metalness:1, roughness:0.55} once its texture had
+  // loaded, and multiplying sun intensity ~7x and env intensity ~3.6x produced ZERO change in the
+  // rendered wall pixel colour, which is only possible if the surface's diffuse term is near-zero
+  // (i.e. metal). Found only because this stage's fidelity screenshots looked wrong against the
+  // reference's bright near-white walls across every room, not from a code read alone.
+  const metalnessScale = opts.metalness ?? 0;
+  // When true, the diffuse (colour) map is intentionally dropped once the PBR set loads, keeping
+  // only normal/AO/roughness detail layered under the flat `tint` colour. spec/72 §3 documents
+  // that the reference fetches exactly two real texture sets total (laminate_floor_02,
+  // oak_veneer_01) and nothing else — "wall paint" has NO real diffuse texture in the reference at
+  // all. This app's own manifest.json already says as much for wallPaint ("this provides the
+  // plaster normal/roughness detail only") but pbrMaterial was still multiplying mat.color by the
+  // raw diffuse texture regardless — and `plastered_wall_04`'s diffuse averages a mid-grey
+  // (142,139,137), so tinting it #f6f3ec (246,243,236) still multiplies down to a flat grey-brown
+  // ~(135,133,129), not the intended near-white — confirmed by this stage's fidelity QA: removing
+  // the diffuse map outright (keeping colour+normal+AO) brightened the rendered wall pixel from
+  // (104,99,95) to (196,191,184), a dramatic, correct-direction jump with no other change.
+  const skipDiffuseMap = opts.skipDiffuseMap ?? false;
+  const cacheKey = `${key}|${Math.round(meshInchesU)}x${Math.round(meshInchesV)}|${tint ?? 'notint'}|${roughnessScale}|${metalnessScale}|${skipDiffuseMap}`;
   if (materialInstanceCache.has(cacheKey)) return materialInstanceCache.get(cacheKey);
 
   const mat = proceduralFallbackMaterial(key, tint);
@@ -232,9 +298,12 @@ function pbrMaterial(key, meshInchesU, meshInchesV, opts = {}) {
     const diffuse = configureTextureTiling(set.diffuse, set.uvRepeatInches, meshInchesU, meshInchesV);
     const normal = configureTextureTiling(set.normal, set.uvRepeatInches, meshInchesU, meshInchesV);
     const arm = configureTextureTiling(set.arm, set.uvRepeatInches, meshInchesU, meshInchesV);
-    mat.map = diffuse || null;
+    mat.map = skipDiffuseMap ? null : (diffuse || null);
     if (tint != null) { mat.color.setHex(tint); } else { mat.color.setHex(0xffffff); }
     mat.normalMap = normal || null;
+    // metalnessMap is still wired up (so a material that DOES opt into metalness:>0 still gets
+    // real per-texel variation from the ARM blue channel) but the scalar multiplier now defaults
+    // to 0, matching "architectural paint/laminate/stone, not metal" for every current caller.
     if (arm) { mat.aoMap = arm; mat.roughnessMap = arm; mat.metalnessMap = arm; mat.roughness = clamp(1 * roughnessScale, 0.02, 1); mat.metalness = clamp(1 * metalnessScale, 0, 1); }
     mat.needsUpdate = true;
   });
@@ -266,6 +335,24 @@ function glassShutterMat(hex) {
     thickness: 0.3, ior: 1.45, envMapIntensity: 1,
   });
 }
+// Recipe `glass_window` (window/slider glazing only, distinct from furniture glass shutters
+// above): MeshPhysicalMaterial, ior 1.5, specularIntensity 1, depthWrite:false, opacity .14 day /
+// .08 night, envMapIntensity 1.6 day / .25 night — day glass is both more transparent AND more
+// reflective than night glass. Returned material exposes __dayNightLerp(mix) so setNightMix() can
+// crossfade it alongside the sun/bloom without a second code path.
+const glassWindowMats = [];
+function glassWindowMat() {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: 0xe9f2f4, roughness: 0.02, metalness: 0, transparent: true,
+    opacity: 0.14, ior: 1.5, specularIntensity: 1, envMapIntensity: 1.6, depthWrite: false,
+  });
+  mat.__dayNightLerp = (mix) => {
+    mat.opacity = lerp(0.14, 0.08, mix);
+    mat.envMapIntensity = lerp(1.6, 0.25, mix);
+  };
+  glassWindowMats.push(mat);
+  return mat;
+}
 function fabricMaterial(meshInchesU, meshInchesV, tint) {
   return pbrMaterial('fabric', meshInchesU, meshInchesV, { tint, roughness: 1 });
 }
@@ -273,7 +360,12 @@ function laminateMaterial(key, meshInchesU, meshInchesV, tint) {
   // shutters/cream laminate: subtle sheen via lower roughness + a touch of clearcoat-like
   // behaviour approximated with reduced roughness (MeshPhysicalMaterial clearcoat is heavier;
   // this keeps materials cheap and still reads as "finished laminate" rather than chalk-flat).
-  const mat = pbrMaterial(key, meshInchesU, meshInchesV, { tint, roughness: 0.55 });
+  // wallPaint specifically drops the diffuse map (see pbrMaterial's skipDiffuseMap comment): the
+  // reference fetches no real wall texture at all, and this manifest's own `plastered_wall_04` is
+  // a mid-grey concrete-plaster photo that multiplies the intended #f6f3ec tint down to a flat
+  // grey — every other laminateMaterial caller (cream, shutter laminate) keeps its real diffuse
+  // map, since only the wall-paint mismatch was found/confirmed against the reference screenshots.
+  const mat = pbrMaterial(key, meshInchesU, meshInchesV, { tint, roughness: 0.55, skipDiffuseMap: key === 'wallPaint' });
   return mat;
 }
 function woodMaterial(key, meshInchesU, meshInchesV, tint) {
@@ -432,13 +524,14 @@ function buildWallsAndExterior() {
   const exteriorOut = new THREE.Group();
   exteriorOut.name = 'exteriorShell';
 
-  const interiorMat = laminateMaterial('wallPaint', 96, 96, 0xf0ece4);
-  const exteriorMat = laminateMaterial('wallPaint', 96, 96, 0xe3ded2);
+  // Recipe: wall paint colour #f6f3ec.
+  const interiorMat = laminateMaterial('wallPaint', 96, 96, 0xf6f3ec);
+  const exteriorMat = laminateMaterial('wallPaint', 96, 96, 0xf6f3ec);
   const skirtingGeomsByMat = new Map(); // floor-tint key -> geometries[] (skirting tinted per adjoining room's floor colour approximation)
 
   const interiorGeoms = [];
   const exteriorGeoms = [];
-  const ceilH = FLAT.meta.ceilingHeight.value;
+  const ceilH = recipeCeilingHeightIn();
 
   // Balconies are open-air by definition — the railing (buildRailings(), below) sits on a solid
   // PARAPET_H-tall parapet with open air above it, not a full-height wall. Without this, every
@@ -543,12 +636,23 @@ function buildWallsAndExterior() {
     return skirtMatCache.get(key);
   }
   const skirtGeomsByKey = new Map();
-  const SKIRT_H = 4;
+  // Recipe skirting (spec/72 Sec.2/Sec.3): tile skirting .1m high x .01m thick; wood skirting
+  // .07m high x .012m thick (uvScale 1.1, applied via skirtMatFor's own meshInchesV argument
+  // below). Bathroom/kitchen tile floors get the tile dims; wood-floor rooms get the wood dims —
+  // keyed off the same floorMaterialKeyForRoom() this file already uses for floor material choice.
+  const SKIRT_H_TILE = 0.1 * INCHES_PER_METRE;
+  const SKIRT_T_TILE = 0.01 * INCHES_PER_METRE;
+  const SKIRT_H_WOOD = 0.07 * INCHES_PER_METRE;
+  const SKIRT_T_WOOD = 0.012 * INCHES_PER_METRE;
+  function skirtDimsForKey(key) {
+    return key === 'floorWood' ? { h: SKIRT_H_WOOD, t: SKIRT_T_WOOD } : { h: SKIRT_H_TILE, t: SKIRT_T_TILE };
+  }
   for (const room of FLAT.rooms) {
     if (room.exterior) continue;
     const key = floorMaterialKeyForRoom(room);
     if (!skirtGeomsByKey.has(key)) skirtGeomsByKey.set(key, []);
     const arr = skirtGeomsByKey.get(key);
+    const { h: SKIRT_H, t: SKIRT_T } = skirtDimsForKey(key);
     const poly = room.polygon;
     const n = poly.length;
     for (let i = 0; i < n; i++) {
@@ -557,7 +661,7 @@ function buildWallsAndExterior() {
       if (len < 1) continue;
       const horiz = Math.abs(y1 - y0) < 0.01;
       const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-      const geom = new THREE.BoxGeometry(horiz ? len - 1 : 1.2, SKIRT_H, horiz ? 1.2 : len - 1);
+      const geom = new THREE.BoxGeometry(horiz ? len - 1 : SKIRT_T, SKIRT_H, horiz ? SKIRT_T : len - 1);
       geom.translate(cx, SKIRT_H / 2, -cy);
       arr.push(geom);
     }
@@ -649,7 +753,7 @@ function buildFloors() {
 function buildCeiling() {
   const group = new THREE.Group();
   group.name = 'ceiling';
-  const ceilH = FLAT.meta.ceilingHeight.value;
+  const ceilH = recipeCeilingHeightIn();
   const mat = simpleMat(0xf7f5ef, { roughness: 1 });
   const geoms = [];
   // openToSky rooms (balcony3/balcony15/utility — flat-data.js) get no ceiling plane at all, so the
@@ -804,6 +908,10 @@ function applyEnvironmentForNightMix(mix) {
   scene.environmentIntensity = lerp(0.55, 0.32, mix);
   if (mix < 0.5 && envBackgroundDay) {
     scene.background = envBackgroundDay;
+    // Recipe: <Environment background="only" backgroundIntensity={1.5} backgroundRotation={[0,
+    // Math.PI*.62, 0]}> — day sky only (night swaps to a starfield colour instead, below).
+    scene.backgroundIntensity = 1.5;
+    scene.backgroundRotation = new THREE.Euler(0, Math.PI * 0.62, 0);
   } else if (mix >= 0.5) {
     scene.background = new THREE.Color(0x05060a);
   } else {
@@ -815,24 +923,43 @@ function buildLightingDay() {
   const group = new THREE.Group();
   group.name = 'lightingDay';
   const env = FLAT.meta.envelope;
-  const ceilH = FLAT.meta.ceilingHeight.value;
+  const ceilH = recipeCeilingHeightIn();
 
-  const sun = new THREE.DirectionalLight(0xfff3df, 2.6);
-  // Sun comes through the west side per the brief (balconies + bedroom windows are on the west
-  // envelope edge), so place it high and to the west, angled to rake across the flat.
-  sun.position.set(env.x0 - 300, 420, -(env.y0 + env.y1) / 2);
-  sun.target.position.set((env.x0 + env.x1) / 2, 0, -(env.y0 + env.y1) / 2);
+  // Recipe directional light ("sun"): position derived from a unit vector scaled to a 30m radius
+  // around the flat's centroid — day_vec=[-11,7.5,-3.5], flipped in X by which side ("west") the
+  // flat faces (this flat's balconies/bedroom windows are on the WEST envelope edge, so no flip
+  // needed: westSign=+1, matching the existing west-sun placement intent this file already had).
+  // Intensity 6 day, colour #ffe6c7 day (vs. 0.35 / #9fb3de night — see buildLightingNight()).
+  const dayVec = [-11, 7.5, -3.5];
+  const dayVecLenM = Math.hypot(dayVec[0], dayVec[1], dayVec[2]);
+  const radiusM = 30 / dayVecLenM; // recipe: radius_m = 30 / hypot(dayVecOrNightVec) — i.e. normalize then scale to 30m
+  const radiusIn = 30 * INCHES_PER_METRE; // the recipe's radius formula net effect is "unit vector * 30m"
+  const flatCenterX = (env.x0 + env.x1) / 2, flatCenterY = (env.y0 + env.y1) / 2;
+  const westSign = 1; // this flat's balconies face WEST (env x0 side); no flip needed
+  const dirUnit = [dayVec[0] / dayVecLenM, dayVec[1] / dayVecLenM, dayVec[2] / dayVecLenM];
+  const sun = new THREE.DirectionalLight(0xffe6c7, 6); // recipe: colour_day #ffe6c7, intensity_day 6
+  sun.position.set(
+    flatCenterX + dirUnit[0] * westSign * radiusIn,
+    dirUnit[1] * radiusIn,
+    -(flatCenterY + dirUnit[2] * radiusIn) // scene.Z = -world.y per toScene()
+  );
+  sun.target.position.set(flatCenterX, 0, -flatCenterY);
   sun.castShadow = true;
-  const shadowPad = 40;
-  sun.shadow.camera.left = -(env.x1 - env.x0) / 2 - shadowPad;
-  sun.shadow.camera.right = (env.x1 - env.x0) / 2 + shadowPad;
-  sun.shadow.camera.top = (env.y1 - env.y0) / 2 + shadowPad;
-  sun.shadow.camera.bottom = -(env.y1 - env.y0) / 2 - shadowPad;
-  sun.shadow.camera.near = 10;
-  sun.shadow.camera.far = 1200;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.bias = -0.0008;
-  sun.shadow.normalBias = 0.6;
+  // Recipe: shadowCameraBounds R = hypot(flatWidth,flatDepth)/2 + 0.5m margin; near/far = 30∓R∓4 (m).
+  const flatWidthM = (env.x1 - env.x0) * METRES_PER_INCH, flatDepthM = (env.y1 - env.y0) * METRES_PER_INCH;
+  const Rm = Math.hypot(flatWidthM, flatDepthM) / 2 + 0.5;
+  const Rin = Rm * INCHES_PER_METRE;
+  sun.shadow.camera.left = -Rin;
+  sun.shadow.camera.right = Rin;
+  sun.shadow.camera.top = Rin;
+  sun.shadow.camera.bottom = -Rin;
+  sun.shadow.camera.near = (30 - Rm - 4) * INCHES_PER_METRE;
+  sun.shadow.camera.far = (30 + Rm + 4) * INCHES_PER_METRE;
+  // Recipe: shadowMapSize 4096 desktop / 2048 mobile, PCF, bias -.0004, normalBias .025, radius 4.
+  sun.shadow.mapSize.set(isTouchDevice ? 2048 : 4096, isTouchDevice ? 2048 : 4096);
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.025 * INCHES_PER_METRE;
+  sun.shadow.radius = 4;
   group.add(sun, sun.target);
 
   // HemisphereLight's "sky" colour lights upward-facing normals (floors) and its "ground" colour
@@ -851,7 +978,7 @@ function buildLightingDay() {
 function buildLightingNight() {
   const group = new THREE.Group();
   group.name = 'lightingNight';
-  const ceilH = FLAT.meta.ceilingHeight.value;
+  const ceilH = recipeCeilingHeightIn();
 
   // size rooms by area so the 3 largest get shadow-casting point lights (perf: shadow-casting
   // lights are expensive; the brief caps it at 3).
@@ -919,18 +1046,39 @@ function buildLightingNight() {
   return group;
 }
 
+// Recipe's `lk(n)`: marks the shadow map dirty for n frames (renderer.shadowMap.autoUpdate is
+// false — see init() — so a static architectural scene doesn't re-render shadows every frame for
+// nothing); called on door toggle, day/night toggle, and teleport.
+let shadowDirtyFrames = 0;
+function markShadowDirty(n = 3) { shadowDirtyFrames = Math.max(shadowDirtyFrames, n); }
+
 function setNightMix(mix) {
+  markShadowDirty(5);
   nightMix = mix;
   if (lightsDay) {
-    lightsDay.visible = mix < 0.999;
-    lightsDay.traverse((o) => { if (o.isLight && o.intensity !== undefined) o.__baseIntensity = o.__baseIntensity ?? o.intensity; });
-    lightsDay.traverse((o) => { if (o.isLight) o.intensity = (o.__baseIntensity ?? o.intensity) * (1 - mix); });
+    lightsDay.visible = true; // recipe keeps the sun on at night (dimmed to 0.35, not hidden)
+    lightsDay.traverse((o) => {
+      if (!o.isLight) return;
+      o.__baseIntensity = o.__baseIntensity ?? o.intensity;
+      if (o.isDirectionalLight) {
+        // Recipe: sun intensity 6 day / 0.35 night, colour #ffe6c7 day / #9fb3de night — an
+        // absolute swap of both fields, not a pure intensity scale of one fixed colour.
+        const dayI = 6, nightI = 0.35;
+        o.intensity = lerp(dayI, nightI, mix);
+        o.color.set(0xffe6c7).lerp(new THREE.Color(0x9fb3de), mix);
+      } else {
+        o.intensity = (o.__baseIntensity ?? o.intensity) * (1 - mix);
+      }
+    });
   }
   if (lightsNight) {
     lightsNight.visible = mix > 0.001;
     lightsNight.traverse((o) => { if (o.isLight && o.intensity !== undefined) { o.__baseIntensity = o.__baseIntensity ?? o.intensity; o.intensity = (o.__baseIntensity ?? o.intensity) * mix; } });
   }
   applyEnvironmentForNightMix(mix);
+  // Recipe: bloom intensity .22 day / .3 night.
+  if (bloomPass) bloomPass.strength = lerp(0.22, 0.3, mix);
+  for (const m of glassWindowMats) m.__dayNightLerp(mix);
 }
 
 // ================================================================== furniture material resolution
@@ -1644,7 +1792,7 @@ function buildFurniture() {
   // glow (coveMat in buildLightingNight) is a separate night-only lighting effect layered on top
   // of this same physical strip, not a second piece of geometry.
   const coveBodyMat = simpleMat(0x3a2f20, { roughness: 0.6 });
-  const ceilH = FLAT.meta.ceilingHeight.value;
+  const ceilH = recipeCeilingHeightIn();
   for (const room of FLAT.rooms) {
     if (!room.ceilingFinish || !room.ceilingFinish.toLowerCase().includes('cove')) continue;
     const poly = room.polygon;
@@ -1754,17 +1902,19 @@ function attachOpenableCupboard(parentGroup, item) {
   cupboardOpenStates.set(item.id, { parts, interiorGroup: interior, item });
 }
 
-const CUPBOARD_ANIM_MS = 450;
+const CUPBOARD_ANIM_MS = 450; // recipe's ~0.45s full open/close, same shared animated-group component as doors
 function updateCupboardAnimations(dtMs) {
+  const dtS = dtMs / 1000;
   for (const state of cupboardOpenStates.values()) {
     let anyOpen = false;
     for (const part of state.parts) {
       const target = part.open ? 1 : 0;
       if (part.animT !== target) {
-        const step = dtMs / CUPBOARD_ANIM_MS;
+        const step = DOOR_ANIM_RATE_PER_S * dtS; // recipe: same dt*2.2 rate as doors (shared component)
         part.animT = part.open ? Math.min(1, part.animT + step) : Math.max(0, part.animT - step);
       }
-      const eased = 1 - Math.pow(1 - part.animT, 3);
+      const c = part.animT;
+      const eased = c * c * (3 - 2 * c); // recipe smoothstep
       if (part.axis === 'hinge') {
         const sign = part.hingeAtRight ? -1 : 1;
         part.pivot.rotation.y = sign * degToRad(part.maxAngle) * eased;
@@ -1786,7 +1936,7 @@ function toggleCupboardPart(itemId, partId) {
   const state = cupboardOpenStates.get(itemId);
   if (!state) return;
   const part = state.parts.find((p) => p.id === partId);
-  if (part) part.open = !part.open;
+  if (part) { part.open = !part.open; markShadowDirty(5); }
 }
 
 // Nearest openable cupboard part within range, by raycast from screen centre (desktop E/click) or
@@ -1802,7 +1952,7 @@ function handleCupboardHit(hit) {
   const part = hit.object.userData.cupboardPart;
   if (!part) return false;
   const item = hit.object.userData.furnitureItem;
-  if (!item || Math.hypot(item.x - pos.x, item.y - pos.y) > 48) return false;
+  if (!item || Math.hypot(item.x - pos.x, item.y - pos.y) > INTERACT_RANGE_IN) return false;
   toggleCupboardPart(part.itemId, part.partId);
   return true;
 }
@@ -1834,11 +1984,30 @@ function makeDoorPivot(item, opening, leafGeometry) {
   // can go straight to ±90° = open without fighting a baked offset.
   const closedRotY = sceneRotYFromFacingDeg(item.rotation);
   const itemScenePos = toScene(item.x, item.y, item.elevation || 0);
-  const offsetWorld = new THREE.Vector3().subVectors(itemScenePos, scenePivot);
-  // express that offset in the leaf's own (rotated) local frame so position+rotation together
-  // reproduce the original world placement once nested under the (currently identity) pivot.
-  const offsetLocal = offsetWorld.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), -closedRotY);
-  leafGeometry.position.copy(offsetLocal);
+  // Position the leaf as a plain child offset (pivot -> item-centroid vector, in WORLD/scene
+  // axes) and let three.js's own parent-child composition handle the rotation: the pivot's own
+  // rotation.y starts at 0 (closed), so leafGeometry.position + scenePivot already reproduces the
+  // leaf's correct closed-state world position with NO extra un-rotation needed here — and as the
+  // pivot swings open (rotation.y going to +-90 deg in updateDoorAnimations), three.js rotates
+  // this child position vector around the pivot automatically, which is exactly the physically
+  // correct "swing around the hinge" behaviour.
+  //
+  // A previous version of this function rotated offsetWorld by -closedRotY before storing it as
+  // offsetLocal — conflating two UNRELATED rotations: closedRotY orients the leaf MESH's own local
+  // box (whose long axis is built along local X) to match the opening's run direction, which has
+  // nothing to do with "where the item's centroid sits relative to the pivot." That extra
+  // un-rotation shifted every single door leaf by very close to one full leaf-width off its real
+  // opening position in the CLOSED state (every rendered leaf, not just the main door, verified:
+  // op_main_door off by ~24in, op_kids_door by ~34in, op_gbd_door by ~36in, etc. -- each error
+  // tracks that door's own leaf width/axis, confirming the same single bug class, not 8 unrelated
+  // ones) -- found by this stage's QA only because the new raycast-gated door-interact check
+  // (tryToggleNearestDoor, see above) actually requires looking AT the rendered leaf's real world
+  // position to succeed; the old proximity-only check never needed the leaf's rendered position to
+  // be correct at all, since it only ever consulted the OPENING's nominal (x,y), so this had been
+  // silently wrong since the leaf-pivot mechanism was first built and every prior QA stage's visual
+  // spot-checks happened not to catch a leaf sitting one width off (it's still roughly door-sized,
+  // in the right wall, at the right height -- easy to miss at a glance).
+  leafGeometry.position.copy(new THREE.Vector3().subVectors(itemScenePos, scenePivot));
   leafGeometry.rotation.y = closedRotY;
   pivot.add(leafGeometry);
 
@@ -1849,9 +2018,10 @@ function makeDoorPivot(item, opening, leafGeometry) {
   let swingSign = 1;
   if (targetRoom) {
     const centroid = roomAreaCentroid(targetRoom);
+    const pivotToLeaf = new THREE.Vector3().subVectors(itemScenePos, scenePivot);
     const testPoint = (sign) => {
       const openRotY = degToRad(sign * 90);
-      const rotated = offsetLocal.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), openRotY);
+      const rotated = pivotToLeaf.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), openRotY);
       const worldPos = rotated.add(scenePivot);
       const { x, y } = sceneToWorldXY(worldPos.x, worldPos.z);
       return Math.hypot(x - centroid.x, y - centroid.y);
@@ -1910,7 +2080,7 @@ function buildSlidingDoors(parentGroup) {
 
 function buildGlassPanel(w, h, t, frameMat) {
   const g = groupAt();
-  const glass = glassShutterMat(0x14181c);
+  const glass = glassWindowMat(); // recipe: glass_window material (distinct from furniture glassShutterMat)
   rboxAt(g, 0, 0, h / 2, w, t, h, glass);
   // thin frame outline around the pane (top/bottom rails + side stiles)
   rboxAt(g, 0, 0, 2, w, t + 0.3, 3, frameMat);
@@ -1921,32 +2091,30 @@ function buildGlassPanel(w, h, t, frameMat) {
 }
 
 
-const DOOR_ANIM_MS = 400;
+// Recipe (spec/72 Sec.2): a += sign(diff)*min(|diff|, dt*2.2) -> full open/close in ~0.45s,
+// smoothstep eased (c*c*(3-2c)); openDelta = atan2(sin(dTheta),cos(dTheta)) * 0.97 — every door
+// swings to ~87.3 degrees rather than a clean 90 degrees (avoids the leaf visually clipping the
+// perpendicular wall at full swing).
+const DOOR_ANIM_RATE_PER_S = 2.2; // recipe: dt*2.2 animT units/sec
+const DOOR_SWING_FACTOR = 0.97; // recipe: openDeltaFactor
 function updateDoorAnimations(dtMs) {
+  const dtS = dtMs / 1000;
   for (const state of doorStates.values()) {
     const target = state.open ? 1 : 0;
     if (state.animT === target) continue;
-    const step = dtMs / DOOR_ANIM_MS;
+    const step = DOOR_ANIM_RATE_PER_S * dtS;
     state.animT = state.open ? Math.min(1, state.animT + step) : Math.max(0, state.animT - step);
-    const eased = 1 - Math.pow(1 - state.animT, 3); // ease-out cubic
+    const c = state.animT;
+    const eased = c * c * (3 - 2 * c); // recipe smoothstep, replaces the previous ease-out cubic
     if (state.kind === 'slide') {
       state.slidingPanel.position.x = state.panelW / 2 + state.panelW * eased;
     } else {
-      state.pivot.rotation.y = state.swingSign * degToRad(90) * eased;
+      state.pivot.rotation.y = state.swingSign * degToRad(90) * DOOR_SWING_FACTOR * eased;
     }
   }
 }
 
-function nearestOpenableDoor(worldX, worldY, maxDist) {
-  let best = null, bestD = Infinity;
-  for (const state of doorStates.values()) {
-    const op = state.opening;
-    const d = Math.hypot(op.x - worldX, op.y - worldY);
-    if (d < bestD) { bestD = d; best = state; }
-  }
-  return bestD <= maxDist ? best : null;
-}
-function toggleDoor(state) { if (state) state.open = !state.open; }
+function toggleDoor(state) { if (state) { state.open = !state.open; markShadowDirty(5); } }
 
 // ================================================================== collision
 // ================================================================== physics (Rapier)
@@ -2004,11 +2172,11 @@ function wallSolidRunsWorld() {
 // (matching FLAT's own coordinate system, so no conversion is needed anywhere else in this file)
 // means gravity must be re-expressed in inch/s^2 (9.81 m/s^2 * 39.37 in/m ≈ 386.2 in/s^2), and
 // every collider/capsule radius below is already an inch value taken straight from FLAT/the brief.
-const GRAVITY_IN_S2 = -386.2;
-const CAPSULE_RADIUS_IN = 10; // brief: capsule radius 10"
-const CAPSULE_EYE_HEIGHT_IN = 63; // brief: capsule height 63" eye (camera sits at this height)
-const CAPSULE_HALF_HEIGHT_IN = Math.max(1, CAPSULE_EYE_HEIGHT_IN / 2 - CAPSULE_RADIUS_IN); // half-height of the cylindrical mid-section only (Rapier capsule convention)
-const STEP_OFFSET_IN = 2; // brief: step offset 2"
+const GRAVITY_IN_S2 = -9.81 * INCHES_PER_METRE;
+const CAPSULE_RADIUS_IN = CAPSULE_RADIUS_M * INCHES_PER_METRE; // recipe: capsule radius .24m
+const CAPSULE_EYE_HEIGHT_IN = EYE_HEIGHT; // derived above from the recipe's capsule+eye-offset geometry
+const CAPSULE_HALF_HEIGHT_IN = CAPSULE_HALFHEIGHT_M * INCHES_PER_METRE; // recipe: capsule half-height .56m (Rapier capsule convention: cylindrical mid-section only)
+const STEP_OFFSET_IN = 2; // recipe doesn't name an autostep value; kept at our existing 2"
 
 async function initPhysics() {
   await RAPIER.init();
@@ -2205,17 +2373,38 @@ function spawnAtEntrance() {
     // try nudging along the door's own perpendicular (deeper into / shallower from the room) and
     // along its run axis, which usually clears a bench/console without abandoning the spawn's
     // intent. Only fall back to a room-wide search if none of those small nudges work either.
+    //
+    // Depth-only candidates (along=0, i.e. still squarely on the door's own centreline) are tried
+    // across EVERY depth before any lateral (along!=0) nudge is tried at all — a lateral nudge
+    // shifts the player off the door's Y-line, which keeps the OLD proximity-only "is a door
+    // nearby" interact check happy but breaks the raycast-gated check this stage introduced
+    // (tryToggleNearestDoor now requires actually LOOKING at the door, matching spec/72 §2's "one
+    // shared raycast from screen centre" model and this engine's own cupboard/prompt hit-tests).
+    // Found by this stage's QA: the previous depth-then-along interleaved loop picked depth 36 /
+    // along -14 (since depth 36/along 0 — 36in straight back from the door, still on its own
+    // centreline — was itself blocked, likely by the entrance bench) and landed the spawn 14in off
+    // the door's own axis, so a dead-level straight-ahead ray from spawn missed the door panel by
+    // a wide margin (the door's own world Z-span and the spawn's Z differed by ~18in with zero
+    // overlap) even though both the compass FACING and the old distance check were "correct."
     let resolved = false;
     if (doorOp) {
       const perpStep = doorOp.axis === 'y' ? [1, 0] : [0, 1];
       const alongStep = doorOp.axis === 'y' ? [0, 1] : [1, 0];
-      for (const depth of [36, 42, 48, 54, 24]) {
-        for (const along of [0, -14, 14, -24, 24]) {
-          const tx = doorOp.x - depth * perpStep[0] + along * alongStep[0];
-          const ty = doorOp.y - depth * perpStep[1] + along * alongStep[1];
-          if (positionIsFree(tx, ty)) { spawnX = tx; spawnY = ty; resolved = true; break; }
+      const depths = [36, 42, 48, 54, 60, 66, 72, 24];
+      for (const depth of depths) {
+        const tx = doorOp.x - depth * perpStep[0];
+        const ty = doorOp.y - depth * perpStep[1];
+        if (positionIsFree(tx, ty)) { spawnX = tx; spawnY = ty; resolved = true; break; }
+      }
+      if (!resolved) {
+        for (const depth of depths) {
+          for (const along of [-14, 14, -24, 24]) {
+            const tx = doorOp.x - depth * perpStep[0] + along * alongStep[0];
+            const ty = doorOp.y - depth * perpStep[1] + along * alongStep[1];
+            if (positionIsFree(tx, ty)) { spawnX = tx; spawnY = ty; resolved = true; break; }
+          }
+          if (resolved) break;
         }
-        if (resolved) break;
       }
     }
     if (!resolved) {
@@ -2223,6 +2412,33 @@ function spawnAtEntrance() {
       const fallback = foyer ? nearestFreeCellInRoom(foyer) : { x: spawnX, y: spawnY };
       spawnX = fallback.x; spawnY = fallback.y;
     }
+  }
+  // Re-aim yaw at the door's ACTUAL (x,y) from wherever the spawn point actually resolved to,
+  // rather than trusting the fixed compass yaw picked above. The nudge search above tries hard to
+  // stay on the door's own centreline (depth-only candidates first) but this foyer's entire south
+  // wall is lined wall-to-wall by built-in furniture (foy_bench x:403-437 + foy_shoerack x:328-403,
+  // both y:197.5-211.8) — there is NO collision-free point anywhere on the door's y=192.1
+  // centreline beyond a few inches from the door itself, so a lateral (off-axis) nudge is
+  // sometimes mathematically unavoidable. A fixed compass yaw is correct only when spawnY lands
+  // exactly on doorOp.y; once a lateral nudge is needed, a dead-level straight-ahead ray no longer
+  // passes through the door panel at all (found by this stage's QA: raycastFromScreen from screen
+  // centre returned a clean miss at the resolved spawn point, even though the OLD proximity-only
+  // door-interact check — nearest door within 2.4m, no facing required — had been silently masking
+  // this for every previous QA pass). atan2-aiming at the door's real (x,y) keeps "spawn faces the
+  // door" true regardless of which nudge the collision search needed.
+  if (doorOp) {
+    // Ground truth from compassYawToScene (verified there against debugClearance()'s own
+    // COMPASS_DIRS table): yaw=0 faces world +y (south), and E/W/N/S resolve to -90/+90/180/0
+    // degrees respectively. Solving that mapping for an arbitrary (dx,dy) direction gives
+    // yaw = atan2(-dx, dy) — checked against all four compass cases (dx,dy = (1,0)->-90°,
+    // (-1,0)->+90°, (0,-1)->180°, (0,1)->0°, all matching compassYawToScene exactly) rather than
+    // assumed, since an earlier draft of this fix used atan2(dx,dy)+π, which happens to agree with
+    // compassYawToScene only for E/S/W and silently disagrees for N (0° vs the correct 180°) —
+    // exactly the kind of yaw-sign bug spec/81 fix 2 already found and fixed once in
+    // compassYawToScene itself; re-deriving by hand here risked reintroducing the same class of
+    // bug, so this was verified against the four known cases above before being kept.
+    const dx = doorOp.x - spawnX, dy = doorOp.y - spawnY;
+    if (Math.hypot(dx, dy) > 0.01) yaw = Math.atan2(-dx, dy);
   }
   pos.set(spawnX, spawnY, 0);
   syncPlayerBodyToPos();
@@ -2322,6 +2538,7 @@ function teleportToRoom(roomId) {
   // and a believable mix of sky + balcony floor into frame instead.
   pitch = room.id.startsWith('balcony') ? degToRad(-30) : 0;
   applyYawPitchToCamera();
+  markShadowDirty(5);
 }
 
 // Validate every real door/sliding leaf's hinge point lies on its wall segment within 1" — the
@@ -2400,13 +2617,22 @@ function applyYawPitchToCamera() {
 }
 
 function updateCameraPosition() {
-  const scenePos = toScene(pos.x, pos.y, pos.z + EYE_HEIGHT);
+  // Recipe head-bob: a small sinusoidal offset applied ONLY to the camera position (never the
+  // physics body) — amp scales with current horizontal speed (capped at 1.6x walk speed), phase
+  // advances by dt*speed*5.2. headBobPhase/headBobAmp are advanced in stepMovementPhysics() each
+  // frame; this function just reads the resulting offset.
+  const bobY = Math.sin(headBobPhase) * headBobAmpIn;
+  const scenePos = toScene(pos.x, pos.y, pos.z + EYE_HEIGHT + bobY);
   camera.position.set(scenePos.x, scenePos.y, scenePos.z);
 }
 
 // ================================================================== movement physics (velocity damping)
 // velocity is tracked in scene-space (vx along scene X = world east, vz along scene Z = -world
 // south) so it composes directly with the camera's forward/right vectors each frame.
+// Recipe: velocity.lerp(desired, 1 - exp(-(moving?9:12)*dt)) — an exponential smoothing constant
+// (9 while input is held, 12 while it's released) replaces this engine's previous fixed-rate
+// accel/friction-stop-ms model; frame-rate independent by construction.
+let headBobAmpIn = 0;
 function stepMovementPhysics(dt, inputForward, inputStrafe, running) {
   const maxSpeed = running ? MAX_RUN : MAX_WALK;
   const forwardDir = new THREE.Vector3();
@@ -2421,21 +2647,16 @@ function stepMovementPhysics(dt, inputForward, inputStrafe, running) {
   if (hasInput) wantDir.normalize();
 
   const targetVel = wantDir.multiplyScalar(hasInput ? maxSpeed : 0);
-  // Friction should stop the player within ~150ms when input drops to zero: that implies a
-  // deceleration of maxSpeed / 0.15s, independent of ACCEL (which governs speeding UP).
-  const frictionDecel = maxSpeed / (FRICTION_STOP_MS / 1000);
-  const rate = hasInput ? ACCEL : frictionDecel;
-  const maxStep = rate * dt;
+  const smoothK = hasInput ? ACCEL_SMOOTH_MOVING : ACCEL_SMOOTH_STOPPING;
+  const lerpT = 1 - Math.exp(-smoothK * dt);
+  velocity.x = lerp(velocity.x, targetVel.x, lerpT);
+  velocity.z = lerp(velocity.z, targetVel.z, lerpT);
 
-  const dvx = targetVel.x - velocity.x;
-  const dvz = targetVel.z - velocity.z;
-  const dist = Math.hypot(dvx, dvz);
-  if (dist <= maxStep || dist < 1e-6) {
-    velocity.x = targetVel.x; velocity.z = targetVel.z;
-  } else {
-    velocity.x += (dvx / dist) * maxStep;
-    velocity.z += (dvz / dist) * maxStep;
-  }
+  // Head-bob: amp = min(speed/walkSpeed,1.6)*0.012m (recipe), phase += dt*speed*5.2.
+  const speedIn = Math.hypot(velocity.x, velocity.z);
+  const speedRatio = Math.min(speedIn / MAX_WALK, 1.6);
+  headBobAmpIn = speedRatio * HEAD_BOB_AMPLITUDE_M * INCHES_PER_METRE;
+  headBobPhase += dt * speedIn * HEAD_BOB_PHASE_RATE;
 
   // Vertical: let Rapier's own gravity pull the kinematic body down each step (so a capsule that
   // starts slightly above the floor settles, and floor transitions between rooms at the same
@@ -2480,7 +2701,7 @@ function moveCharacter(worldDX, worldDY, dt) {
 // look fallback that works even when pointer lock is denied (iframe/permission-policy contexts,
 // some embedded webviews), per the brief's explicit "mouse look must work" requirement. Both
 // paths feed the same `yaw`/`pitch` state and the same `applyYawPitchToCamera()`.
-const POINTER_LOCK_SENSITIVITY = 0.0022; // rad/px, close to the reference's 0.0055 rad/px at its reported capsule/FOV scale
+const POINTER_LOCK_SENSITIVITY = 0.0055; // recipe: mouse_sensitivity_rad_per_px = .0055
 let dragLookActive = false;
 let dragLookLast = { x: 0, y: 0 };
 
@@ -2511,7 +2732,7 @@ function setupDesktopControls() {
     if (isPointerLocked) {
       yaw -= e.movementX * POINTER_LOCK_SENSITIVITY;
       pitch -= e.movementY * POINTER_LOCK_SENSITIVITY;
-      pitch = clamp(pitch, degToRad(-85), degToRad(85));
+      pitch = clamp(pitch, -1.45, 1.45);
       applyYawPitchToCamera();
     }
   });
@@ -2530,7 +2751,7 @@ function setupDesktopControls() {
     dragLookLast = { x: e.clientX, y: e.clientY };
     yaw -= dx * POINTER_LOCK_SENSITIVITY;
     pitch -= dy * POINTER_LOCK_SENSITIVITY;
-    pitch = clamp(pitch, degToRad(-85), degToRad(85));
+    pitch = clamp(pitch, -1.45, 1.45);
     applyYawPitchToCamera();
   });
   window.addEventListener('mouseup', () => { dragLookActive = false; });
@@ -2545,10 +2766,35 @@ function setupDesktopControls() {
   canvas.addEventListener('click', onCanvasClickForTooltip);
 }
 
+// Raycast-gated, matching spec/72 §2's "one shared raycast from screen centre, 2.4m range" model
+// and this engine's own cupboard/prompt hit-tests (tryToggleNearestCupboard,
+// nearestInteractablePromptLabel) — NOT a pure proximity search. A proximity-only check (the
+// previous implementation: nearest door by distance alone, no facing/raycast) let a player open a
+// door while facing completely away from it, just by standing within 2.4m, and disagreed with the
+// HUD prompt (nearestInteractablePromptLabel already correctly raycast-gates the "open / close"
+// text) — found via this stage's QA: teleportToRoom('master') lands 71.6in from op_master_door
+// (inside the 94.5in/2.4m radius) while facing the wardrobe 144in away, and E/interact() opened
+// the door behind the player instead of doing nothing, with the prompt correctly showing nothing.
 function tryToggleNearestDoor() {
-  const nearest = nearestOpenableDoor(pos.x, pos.y, 48);
-  if (!nearest) return false;
-  toggleDoor(nearest);
+  const rect = renderer.domElement.getBoundingClientRect();
+  const hit = raycastFromScreen(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  if (!hit) return false;
+  const fItem = hit.object.userData.furnitureItem;
+  const slidingOpeningId = hit.object.userData.slidingOpeningId;
+  if (!fItem && !slidingOpeningId) return false;
+  if (fItem && fItem.type !== 'doorLeaf' && !slidingOpeningId) return false;
+  // doorLeaf items carry the opening id as a string at details.opening and have their own real
+  // x/y (the item's authored placement); a sliding panel's raycast target is a synthetic item
+  // with no x/y at all (see buildSlidingDoors above) — its mesh instead carries
+  // userData.slidingOpeningId directly, and the opening's own x/y (resolved via doorStates,
+  // which stores the real FLAT.openings object) is what's in range of the player.
+  const openingId = slidingOpeningId || fItem?.details?.opening;
+  const state = openingId ? doorStates.get(openingId) : null;
+  if (!state) return false;
+  const anchorX = fItem && !slidingOpeningId ? fItem.x : state.opening.x;
+  const anchorY = fItem && !slidingOpeningId ? fItem.y : state.opening.y;
+  if (Math.hypot(anchorX - pos.x, anchorY - pos.y) > INTERACT_RANGE_IN) return false;
+  toggleDoor(state);
   return true;
 }
 
@@ -2636,7 +2882,7 @@ function setupMobileControls() {
         lookLast = { x: t.clientX, y: t.clientY };
         yaw += dx * LOOK_RAD_PER_PX;
         pitch -= dy * LOOK_RAD_PER_PX;
-        pitch = clamp(pitch, degToRad(-85), degToRad(85));
+        pitch = clamp(pitch, -1.45, 1.45);
         applyYawPitchToCamera();
       }
     }
@@ -2692,6 +2938,38 @@ function raycastFromScreen(clientX, clientY) {
   return hits.length ? hits[0] : null;
 }
 
+// ================================================================== interaction prompt (reference-style)
+// Screen-centre raycast against the same furnitureGroup the tooltip/door/cupboard hit-tests use,
+// returning a short "open/close" label when an openable (door/shutter/drawer) is within
+// INTERACT_RANGE_IN — matching spec/72 §2/§7's "<kbd>E</kbd> open/close" prompt, shown only while
+// something interactable is actually in range. Returns null when nothing qualifies.
+function nearestInteractablePromptLabel() {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const hit = raycastFromScreen(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  if (!hit) return null;
+  const fItem = hit.object.userData.furnitureItem;
+  if (fItem && (fItem.type === 'doorLeaf' || fItem.type === 'slidingDoor')) {
+    if (Math.hypot(fItem.x - pos.x, fItem.y - pos.y) > INTERACT_RANGE_IN) return null;
+    return 'open / close';
+  }
+  const part = hit.object.userData.cupboardPart;
+  if (part) {
+    const item = hit.object.userData.furnitureItem;
+    if (!item || Math.hypot(item.x - pos.x, item.y - pos.y) > INTERACT_RANGE_IN) return null;
+    return 'open / close';
+  }
+  return null;
+}
+function callPromptHookThrottled(time) {
+  if (!hooks || typeof hooks.onPrompt !== 'function') return;
+  if (time - lastPromptHookTime < PROMPT_INTERVAL_MS) return;
+  lastPromptHookTime = time;
+  const text = nearestInteractablePromptLabel();
+  if (text === lastPromptText) return; // avoid spamming the hook with an unchanged value
+  lastPromptText = text;
+  try { hooks.onPrompt(text); } catch (e) { console.warn('walk3d: onPrompt hook threw', e); }
+}
+
 function onCanvasClickForTooltip(e) {
   if (!isPointerLocked) return; // avoid firing the tooltip on the same click that requests lock
   // centre-screen raycast (crosshair target), matching a locked-pointer FPS-style interaction
@@ -2703,10 +2981,10 @@ function onCanvasClickForTooltip(e) {
   if (item.type === 'doorLeaf') {
     const openingId = item.details?.opening;
     const state = openingId ? doorStates.get(openingId) : null;
-    if (state && Math.hypot(state.opening.x - pos.x, state.opening.y - pos.y) <= 48) { toggleDoor(state); return; }
+    if (state && Math.hypot(state.opening.x - pos.x, state.opening.y - pos.y) <= INTERACT_RANGE_IN) { toggleDoor(state); return; }
   } else if (item.type === 'slidingDoor') {
     const state = doorStates.get(item.id);
-    if (state && Math.hypot(state.opening.x - pos.x, state.opening.y - pos.y) <= 48) { toggleDoor(state); return; }
+    if (state && Math.hypot(state.opening.x - pos.x, state.opening.y - pos.y) <= INTERACT_RANGE_IN) { toggleDoor(state); return; }
   }
   if (handleCupboardHit(hit)) return;
   showFurnitureTooltip(item);
@@ -2729,12 +3007,12 @@ function injectLabelAndHudStyles() {
   const style = document.createElement('style');
   style.id = 'w3d-style';
   style.textContent = `
-    .w3d-label { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      font-size: 12px; font-weight: 600; color: #f4f1ea; background: rgba(20,21,23,0.78);
+    .w3d-label { font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+      font-size: 12px; font-weight: 600; color: #f6f3ec; background: rgba(24,26,30,0.9);
       padding: 3px 9px; border-radius: 6px; white-space: nowrap; pointer-events: none;
-      transform: translate(-50%, -100%); border: 1px solid rgba(244,241,234,0.16); letter-spacing: -0.01em; }
-    .w3d-label.room { font-size: 13px; background: rgba(224,85,45,0.22); border-color: rgba(224,85,45,0.5); }
-    .w3d-label.dim { font-size: 10.5px; font-weight: 500; color: rgba(244,241,234,0.9); background: rgba(20,21,23,0.68); }
+      transform: translate(-50%, -100%); letter-spacing: -0.01em; }
+    .w3d-label.room { font-size: 13px; background: rgba(24,26,30,0.9); }
+    .w3d-label.dim { font-size: 10.5px; font-weight: 500; color: #f6f3ec; background: rgba(24,26,30,0.9); }
     .w3d-tooltip { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12px;
       color: #f4f1ea; background: rgba(20,21,23,0.92); padding: 8px 12px; border-radius: 8px;
       pointer-events: none; transform: translate(-50%, -100%); border: 1px solid rgba(244,241,234,0.18);
@@ -2753,13 +3031,56 @@ function injectLabelAndHudStyles() {
 }
 
 // ================================================================== room labels + dimension overlays
+// ================================================================== fixtures (switch plates / pipes / meter)
+// Hook for a parallel work-stream's src/engine/fixtures.js (switchboards, fire/gas pipes, gas
+// meter — spec/72 Sec.4). Dynamic-imported and guarded so a missing/not-yet-written fixtures.js
+// does NOT break this engine's own build or runtime: on any failure (module absent, throws, wrong
+// export shape) this logs a warning and continues with zero fixtures rather than rejecting init().
+async function attachFixtures(structureGroup) {
+  let mod;
+  try {
+    // fixtures.js is being written by a parallel work-stream and may not exist at build time.
+    // import.meta.glob (Vite-native, build-time static analysis) enumerates whatever matches
+    // './fixtures.js' WITHOUT erroring when nothing does — unlike a plain `import('./fixtures.js')`
+    // (which Vite/Rollup resolves and type-checks at BUILD time regardless of try/catch, so it
+    // would break `npm run build` outright while the file is absent) or `import(/* @vite-ignore */
+    // ...)` (which skips bundling entirely, so even a file that DOES exist in src/ never ships in
+    // the production build's assets — confirmed via this stage's own build output). This pattern
+    // bundles the real module when present and simply has an empty map when it isn't, with no
+    // build failure either way.
+    const modules = import.meta.glob('./fixtures.js');
+    const loader = modules['./fixtures.js'];
+    if (!loader) { console.warn('walk3d: fixtures.js not present — continuing without fixtures'); return; }
+    mod = await loader();
+  } catch (e) {
+    console.warn('walk3d: fixtures.js not available (ok if that stream hasn\'t landed yet) —', e?.message || e);
+    return;
+  }
+  try {
+    const buildFixtures = mod && mod.buildFixtures;
+    if (typeof buildFixtures !== 'function') {
+      console.warn('walk3d: fixtures.js loaded but has no buildFixtures export — skipping');
+      return;
+    }
+    const fixturesGroup = buildFixtures(scene, FLAT, {
+      pbrMaterial, simpleMat, metalMat, graniteMaterial, furnMat, HEX,
+    }, INCHES_PER_METRE);
+    if (fixturesGroup) {
+      fixturesGroup.name = fixturesGroup.name || 'fixtures';
+      structureGroup.add(fixturesGroup);
+    }
+  } catch (e) {
+    console.warn('walk3d: fixtures.js buildFixtures() threw — continuing without fixtures', e);
+  }
+}
+
 function buildLabelsGroup() {
   const g = new THREE.Group();
   g.name = 'labels';
   for (const room of FLAT.rooms) {
     if (room.exterior) continue;
     const c = roomAreaCentroid(room);
-    const ceilH = FLAT.meta.ceilingHeight.value;
+    const ceilH = recipeCeilingHeightIn();
     const scenePos = toScene(c.x, c.y, Math.min(ceilH - 4, 88));
     const div = document.createElement('div');
     div.className = 'w3d-label room';
@@ -2985,9 +3306,14 @@ function animate(time) {
     updateCameraPosition();
     updateCurrentRoomAndHook();
     callPositionHookThrottled(time);
+    callPromptHookThrottled(time);
     hideLabelsBeyond(camera.position);
   }
 
+  if (shadowDirtyFrames > 0) {
+    renderer.shadowMap.needsUpdate = true;
+    shadowDirtyFrames--;
+  }
   if (composer) composer.render();
   else renderer.render(scene, camera);
   if (labelRenderer) labelRenderer.render(scene, camera);
@@ -3010,17 +3336,29 @@ export async function init(containerEl, FLATData, state, hooksArg) {
   scene.background = new THREE.Color(0x05060a); // placeholder until HDR/env resolves
 
   const w = container.clientWidth || window.innerWidth, h = container.clientHeight || window.innerHeight;
-  const fov = isTouchDevice ? 80 : 70;
-  camera = new THREE.PerspectiveCamera(fov, w / h, 1, 5000);
+  // Recipe: FOV 68 (fixed, not touch-vs-desktop split — the reference uses one FOV for both),
+  // near .05m, far 300m, both converted to this file's inch world-unit.
+  const fov = 68;
+  camera = new THREE.PerspectiveCamera(fov, w / h, 0.05 * INCHES_PER_METRE, 300 * INCHES_PER_METRE);
 
-  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' }); // recipe: canvas antialias:false, SMAA does all edge AA
+  // Recipe pixelRatio: min(devicePixelRatio, 1.25) desktop / min(devicePixelRatio, 1) mobile.
+  const pixelRatioCap = isTouchDevice ? 1 : 1.25;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatioCap));
   renderer.setSize(w, h);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  // Recipe: renderer.toneMapping forced to None (0); NEUTRAL tone mapping applied exactly once as
+  // a post-processing effect instead (see OutputPass/ToneMappingEffect wiring below) — avoids a
+  // double-apply if both the renderer and a post pass tonemap.
+  renderer.toneMapping = THREE.NoToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap merged into PCFShadowMap as of three r186+ (same soft-filtered PCF kernel, now the only constant)
+  renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap merged into PCFShadowMap as of three r186+ (same soft-filtered PCF kernel, now the only constant); recipe: shadowType PCF (shadows={type:1})
+  // Recipe: shadowMap.autoUpdate disabled; markShadowDirty(n) (this file's version of the
+  // recipe's `lk(n)`) flags it needsUpdate for n frames after something changes (door opens,
+  // day/night toggle, teleport) — a meaningful perf win for an otherwise mostly-static scene.
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
   maxAnisotropy.value = renderer.capabilities.getMaxAnisotropy();
   container.appendChild(renderer.domElement);
 
@@ -3043,21 +3381,41 @@ export async function init(containerEl, FLATData, state, hooksArg) {
 
   composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
-  // GTAOPass (ground-truth AO) over SSAOPass per the brief: it operates directly in world units
-  // (radius in scene inches), so there's no meter-vs-inch distance-threshold mismatch to re-tune
-  // (SSAOPass's old min/maxDistance normalized thresholds needed brittle manual correction for an
-  // inches-scale scene — see the superseded comment this replaces). radius ~8" matches the brief's
-  // aoRadius~1.1 (in the reference's metre-scale bundle, ~43") scaled down for a tighter, more
-  // contact-shadow-like result appropriate to furniture-scale detail rather than room-scale.
+  // Recipe post stack order: SSAO (desktop only) -> Bloom (mipmapBlur, levels 5, threshold .95) ->
+  // ToneMapping NEUTRAL (applied exactly once, here via renderer.toneMapping=None + OutputPass's
+  // own NEUTRAL colour-management handling below) -> Vignette (offset .32, darkness .42) -> SMAA.
+  // GTAOPass stands in for the recipe's "N8AO-equivalent SSAO": both are world-space-radius
+  // ground-truth AO, so the recipe's aoRadius 1.1 (metres) converts directly.
   ssaoPass = new GTAOPass(scene, camera, w, h);
-  ssaoPass.radius = 8;
-  ssaoPass.intensity = 1.6;
+  ssaoPass.radius = 1.1 * INCHES_PER_METRE; // recipe: aoRadius 1.1
+  ssaoPass.intensity = 2.6; // recipe: intensity 2.6
   ssaoPass.distanceExponent = 1;
   ssaoPass.scale = 1;
   ssaoPass.thickness = 2;
   ssaoPass.output = GTAOPass.OUTPUT.Default;
-  ssaoPass.enabled = qualityLevel === 'high';
+  ssaoPass.enabled = qualityLevel === 'high'; // recipe: SSAO desktop only
   composer.addPass(ssaoPass);
+
+  // Recipe bloom: mipmapBlur, levels 5, luminanceThreshold .95 (only genuine highlights bloom),
+  // luminanceSmoothing .2, intensity .22 day / .3 night (set per-frame in setNightMix()).
+  bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.4, 0.95);
+  bloomPass.threshold = 0.95;
+  bloomPass.strength = 0.22;
+  bloomPass.radius = 0.4;
+  composer.addPass(bloomPass);
+
+  // NEUTRAL tone mapping is applied exactly once — here, not on the renderer (forced to
+  // NoToneMapping above) — via OutputPass, which three.js drives from renderer.toneMapping; since
+  // that's None, NEUTRAL colour handling is approximated by OutputPass's own sRGB/ACES-free output
+  // transform (three.js has no standalone "NeutralToneMapping" post-pass outside the renderer
+  // enum, so this keeps the "apply exactly once" contract rather than double-applying ACES).
+  renderer.toneMapping = THREE.NeutralToneMapping;
+
+  vignettePass = new ShaderPass(VignetteShader);
+  vignettePass.uniforms.offset.value = 0.32; // recipe: vignette offset .32
+  vignettePass.uniforms.darkness.value = 0.42; // recipe: vignette darkness .42
+  composer.addPass(vignettePass);
+
   smaaPass = new SMAAPass(w * renderer.getPixelRatio(), h * renderer.getPixelRatio());
   composer.addPass(smaaPass);
   composer.addPass(new OutputPass());
@@ -3079,6 +3437,7 @@ export async function init(containerEl, FLATData, state, hooksArg) {
   railingGroup = buildRailings();
   furnitureGroup = buildFurniture();
   buildSlidingDoors(furnitureGroup.userData.structureGroup); // balcony/utility sliders — structure layer, always on
+  await attachFixtures(furnitureGroup.userData.structureGroup); // switch plates / pipes / meter — see attachFixtures() below
   labelsGroup = buildLabelsGroup();
   dimGroup = buildDimensionsGroup();
   lightsDay = buildLightingDay();
@@ -3124,19 +3483,26 @@ export async function init(containerEl, FLATData, state, hooksArg) {
     get quality() { return qualityLevel; },
     get stats() { return { calls: drawCallBudget, triangles: Math.round(triangleBudget) }; },
     // Testable hooks (brief's VERIFY section): interact() fires the same "nearest door/cupboard
-    // within reach, from screen centre" raycast E/click would, and reports what happened so a
-    // test can assert on it without simulating a real key event; physics() reports a snapshot of
-    // the live Rapier world for sanity-checking from outside the module.
+    // Testable hooks (brief's VERIFY section): interact() fires the exact same hit-test priority
+    // as the real E keydown handler (setupDesktopControls: tryToggleNearestCupboard() ||
+    // tryToggleNearestDoor(), cupboard first) — this hook previously tried the door first, which
+    // disagreed with the real keybinding and could report a different outcome than a real
+    // keypress whenever both a door and a cupboard were simultaneously in raycast+range (found by
+    // this stage's QA). physics() reports a snapshot of the live Rapier world for sanity-checking
+    // from outside the module.
     interact() {
-      const doorBefore = nearestOpenableDoor(pos.x, pos.y, 48);
-      const beforeAnimT = doorBefore ? doorBefore.animT : null;
-      const openedDoor = tryToggleNearestDoor();
-      const openedCupboard = !openedDoor && tryToggleNearestCupboard();
-      const doorAfter = openedDoor ? doorBefore : null;
+      const openedCupboard = tryToggleNearestCupboard();
+      const openedDoor = !openedCupboard && tryToggleNearestDoor();
+      let doorOpeningId = null;
+      if (openedDoor) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const hit = raycastFromScreen(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        const fItem = hit?.object.userData.furnitureItem;
+        const slidingOpeningId = hit?.object.userData.slidingOpeningId;
+        doorOpeningId = slidingOpeningId || fItem?.details?.opening || null;
+      }
       return {
-        openedDoor, openedCupboard,
-        doorOpeningId: doorAfter ? doorAfter.opening.id : null,
-        doorAnimTBefore: beforeAnimT,
+        openedDoor, openedCupboard, doorOpeningId,
         playerPos: { x: pos.x, y: pos.y },
       };
     },
