@@ -652,8 +652,12 @@ function buildCeiling() {
   const ceilH = FLAT.meta.ceilingHeight.value;
   const mat = simpleMat(0xf7f5ef, { roughness: 1 });
   const geoms = [];
+  // openToSky rooms (balcony3/balcony15/utility — flat-data.js) get no ceiling plane at all, so the
+  // HDR sky (scene.background) shows straight through on a straight-up look, matching the brief
+  // ("empty areas open to outside (balconies, utility) show sky") and FLAT's own `openToSky` flag,
+  // which this loop previously ignored — every room got a solid ceiling regardless (QA: spec/81).
   for (const room of FLAT.rooms) {
-    if (room.exterior) continue;
+    if (room.exterior || room.openToSky) continue;
     const shape = new THREE.Shape(room.polygon.map(([x, y]) => new THREE.Vector2(x, -y)));
     const geom = new THREE.ShapeGeometry(shape);
     geom.rotateX(Math.PI / 2); // face down
@@ -2186,7 +2190,9 @@ function spawnAtEntrance() {
   let spawnX, spawnY;
   if (doorOp && foyer) {
     spawnX = doorOp.x - 30; spawnY = doorOp.y;
-    yaw = compassYawToScene('W');
+    // doorOp.x > spawnX (door is EAST of a point 30in west of it), so face E to look at the door
+    // on entry, not away from it. QA (spec/81) caught this facing west — back to the front door.
+    yaw = compassYawToScene('E');
   } else if (foyer) {
     const c = roomAreaCentroid(foyer);
     spawnX = c.x; spawnY = c.y;
@@ -2233,10 +2239,17 @@ function syncPlayerBodyToPos() {
 }
 
 function compassYawToScene(compass) {
+  // World convention here is x=east, y=south (FLAT's own `exteriorFace` comment). toScene(x,y,z)
+  // = (x, z, -y), so world +y (south) is scene -Z, and a camera at yaw=0 looks down scene -Z (its
+  // local forward) — i.e. yaw=0 must face world SOUTH, not north. QA (spec/81) caught this pair
+  // swapped: the player spawned facing away from the main door (door is east of the entry spawn
+  // point, camera pointed west), and any teleport whose clearest/outward direction was N or S
+  // faced the opposite of the direction it reported (verified against debugClearance()'s own
+  // COMPASS_DIRS ground truth, which is NOT swapped and was the reference used to catch this).
   switch (compass) {
-    case 'N': return 0;
+    case 'S': return 0;
     case 'W': return degToRad(90);
-    case 'S': return degToRad(180);
+    case 'N': return degToRad(180);
     case 'E': return degToRad(-90);
     default: return 0;
   }
@@ -2555,8 +2568,20 @@ function setupMobileControls() {
   mobileHintEl = document.createElement('div');
   mobileHintEl.className = 'w3d-hint';
   mobileHintEl.innerHTML = `<div class="box"><strong>Touch controls</strong><br><br>Left: drag the joystick to move.<br>Right: drag to look around.<br>Tap a door to open or close it.<br><br>Tap anywhere to dismiss.</div>`;
-  mobileHintEl.addEventListener('pointerdown', () => { mobileHintEl.remove(); mobileHintEl = null; });
+  // QA (spec/81) found the hint SWALLOWED the very first real touch instead of just dismissing on
+  // it: with pointer-events:auto and only a `pointerdown` listener on itself, that first touchstart
+  // targeted the hint element (it sits on top, inset:0), never reached the canvas underneath at
+  // all — so a real player's first move/look/door-tap did nothing but close the hint, and they had
+  // to repeat the exact same gesture a second time. Fixed to pointer-events:none (purely visual,
+  // set below) + dismiss via a one-shot CAPTURE-phase touchstart on the canvas itself, so the same
+  // physical touch that dismisses the hint continues on into the real onTouchStart handler below
+  // (capture fires before the canvas's own non-capture touchstart listener, so order is correct).
   container.appendChild(mobileHintEl);
+  const dismissHintOnFirstTouch = () => {
+    if (mobileHintEl) { mobileHintEl.remove(); mobileHintEl = null; }
+    renderer.domElement.removeEventListener('touchstart', dismissHintOnFirstTouch, { capture: true });
+  };
+  renderer.domElement.addEventListener('touchstart', dismissHintOnFirstTouch, { capture: true });
 
   const joyEl = document.createElement('div');
   joyEl.className = 'w3d-joystick';
@@ -2717,7 +2742,7 @@ function injectLabelAndHudStyles() {
     .w3d-tip-prov { color: rgba(244,241,234,0.55); font-size: 10.5px; text-transform: capitalize; }
     .w3d-hint { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
       background: rgba(13,14,16,0.82); color:#f4f1ea; font-family:'Inter',-apple-system,sans-serif;
-      text-align:center; padding: 24px; z-index: 20; isolation: isolate; }
+      text-align:center; padding: 24px; z-index: 20; isolation: isolate; pointer-events: none; }
     .w3d-hint .box { background:#15161a; border:1px solid rgba(244,241,234,0.14); border-radius:14px;
       padding:20px 24px; max-width:320px; font-size: 13px; line-height: 1.5; }
     .w3d-joystick, .w3d-joystick-knob { position:absolute; border-radius:50%; pointer-events:none; }

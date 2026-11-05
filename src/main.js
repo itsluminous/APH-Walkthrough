@@ -204,7 +204,16 @@ function getViewCanvas() {
 function requestPointerLockOnView3d() {
   const canvas = getViewCanvas();
   if (canvas?.requestPointerLock) {
-    try { canvas.requestPointerLock(); } catch (e) { /* ignore — not every browser/context allows it; scene.js's own drag-to-look fallback still works */ }
+    // requestPointerLock() returns a Promise in modern Chrome (spec) — a synchronous try/catch
+    // does NOT catch a promise rejection, so a denied/invalid lock request (e.g. "The root
+    // document of this element is not valid for pointer lock.", reproduced by this stage's QA on
+    // literally every Enter-click in real headful Chrome, not just automation) was surfacing as an
+    // unhandled rejection / page error on every single walkthrough entry. scene.js's own copy of
+    // this same call already handled the Promise case; this one didn't. Mirrored here.
+    try {
+      const p = canvas.requestPointerLock();
+      if (p && typeof p.catch === 'function') p.catch(() => { /* ignore — drag-to-look fallback still works */ });
+    } catch (e) { /* older browsers that throw synchronously instead of rejecting */ }
   }
 }
 
