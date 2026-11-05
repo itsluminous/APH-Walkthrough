@@ -4,8 +4,33 @@ const f = FLAT, pip = f.helpers.pointInPoly;
 console.log('rooms', f.rooms.length, 'walls', f.walls.length, 'openings', f.openings.length, 'furniture', f.furniture.length);
 let bad = 0;
 const MAX_TOL = 0.3;
+const VALID_LAYERS = new Set(['structure', 'builtin', 'loose']);
 for (const it of f.furniture) {
   if (!(it.w > 0 && it.d > 0 && it.h > 0)) { console.log('BAD DIMS', it.id, it.w, it.d, it.h); bad++; }
+  if (!VALID_LAYERS.has(it.layer)) { console.log('BAD LAYER', it.id, it.layer); bad++; }
+  // openable part ranges must lie within the item's own w/h (or w for a drawer-stack-along-width case).
+  if (it.openable) {
+    const ok = it.openable.kind;
+    if (ok === 'hinged') {
+      for (const p of it.openable.parts) {
+        if (!(p.x0 >= -0.01 && p.x1 <= it.w + 0.01 && p.x0 < p.x1)) { console.log('OPENABLE RANGE OUT OF BOUNDS (hinged)', it.id, p, 'w=', it.w); bad++; }
+      }
+    } else if (ok === 'drawer') {
+      for (const p of it.openable.parts) {
+        // drawer y0/y1 is a local stack coordinate: for a single-column unit it runs along h (drawer
+        // front heights stacked bottom-up); for a wide multi-drawer front (shoe rack, console, nested
+        // stools laid out side-by-side) it runs along w. Accept either axis bound, since the authoring
+        // convention varies by unit shape (see flat-furniture.js comments on each openable block).
+        const withinH = p.y0 >= -0.01 && p.y1 <= it.h + 0.5;
+        const withinW = p.y0 >= -0.01 && p.y1 <= it.w + 0.5;
+        if (!(p.y0 < p.y1 && (withinH || withinW))) { console.log('OPENABLE RANGE OUT OF BOUNDS (drawer)', it.id, p, 'w=', it.w, 'h=', it.h); bad++; }
+      }
+    } else if (ok === 'door') {
+      // door kind has no parts array (single leaf == the whole item); nothing further to range-check.
+    } else {
+      console.log('UNKNOWN OPENABLE KIND', it.id, ok); bad++;
+    }
+  }
   const room = f.rooms.find(r => r.id === it.room);
   if (!room) { console.log('NO ROOM', it.id, it.room); bad++; continue; }
   const [x0, y0, x1, y1] = it.bbox;
@@ -58,4 +83,10 @@ for (const r of f.rooms) {
 console.log('total inner floor area (excl. duct/ledge):', total.toFixed(0), 'sqft; brochure carpet 1289');
 console.log('exterior walls', f.walls.filter(w => w.exterior).length, 'interior', f.walls.filter(w => !w.exterior).length);
 const byProv = {}; f.furniture.forEach(i => byProv[i.provenance] = (byProv[i.provenance] || 0) + 1); console.log('furniture provenance', byProv);
+const byLayer = {}; f.furniture.forEach(i => byLayer[i.layer] = (byLayer[i.layer] || 0) + 1); console.log('furniture layer', byLayer);
+const openableItems = f.furniture.filter(i => i.openable);
+let openableParts = 0; openableItems.forEach(i => { openableParts += i.openable.parts ? i.openable.parts.length : 1; });
+console.log('furniture with openable parts:', openableItems.length, 'total openable parts:', openableParts);
+console.log('rooms with openToSky:', f.rooms.filter(r => r.openToSky).map(r => r.id));
+console.log('exterior walls with exteriorFace:', f.walls.filter(w => w.exterior && w.exteriorFace).length, 'of', f.walls.filter(w => w.exterior).length);
 if (bad) { console.log('FAILURES:', bad); process.exit(1); } else console.log('ALL CHECKS PASSED');

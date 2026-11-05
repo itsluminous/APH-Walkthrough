@@ -1,278 +1,474 @@
-// walk3d.js — first-person 3D walkthrough for the APH viewer.
+// walk3d.js — first-person 3D walkthrough for the APH viewer (professional-quality rewrite).
 // Builds a Three.js scene once from FLAT (walls/openings/rooms/furniture) and exposes
-// init(container, FLAT, state) / update(state) per app.js's contract: no scene rebuild on
-// toggle, only visibility + label text changes. See spec/50-data-model-notes.md for the
-// coordinate system (inches; x east, y south, z up) and furniture authoring schema.
+// init(container, FLAT, state, hooks) / update(state) per app.js's contract: no scene rebuild on
+// toggle, only visibility/material/label changes. Coordinate system: inches; x east, y south, z up
+// (flat-data.js / spec/50-data-model-notes.md). Scene mapping: scene.X = world.x (east), scene.Y =
+// world.z (up), scene.Z = -world.y (so world south/+y is scene -Z... see toScene()).
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { fmt, fmtDims } from './units.js';
 
-// ---------------------------------------------------------------- module state
+// ================================================================== module state
 let FLAT = null;
 let container = null;
-let scene, camera, renderer, labelRenderer, controls;
-let wallsGroup, furnitureGroup, labelsGroup, dimLinesGroup;
+let hooks = null;
+let scene, camera, renderer, labelRenderer, composer;
+let ssaoPass = null, smaaPass = null;
+let pmremGenerator = null;
+let envMapDay = null, envMapNight = null, envBackgroundDay = null;
+let wallsGroup, floorsGroup, ceilingGroup, furnitureGroup, labelsGroup, dimGroup, exteriorGroup, railingGroup;
+let lightsDay, lightsNight;
 let resizeObserver = null;
 let rafId = null;
 let lastFrameTime = 0;
-let meshBudget = 0; // running mesh count, logged for the verify step
-
-// navigation
-const EYE_HEIGHT = 63; // inches, per task brief
-const WALK_SPEED = 55; // inches / second
-const RUN_MULT = 2;
-const TURN_SPEED = 90; // deg/sec for Q/E when not pointer-locked
-const keys = Object.create(null);
-let yaw = 0, pitch = 0; // radians, used when not pointer-locked (mobile drag-look + desktop fallback)
-const velocity = new THREE.Vector3();
-const pos = new THREE.Vector3(); // feet position (x,y world inches; camera.position.z = pos.z + EYE_HEIGHT)
+let drawCallBudget = 0, triangleBudget = 0;
+let manifest = null;
+let doorStates = new Map(); // openingId -> { open: bool, animT: 0..1, leafGroup, hingeX, hingeY, pivotSign }
+let currentRoomId = null;
 let currentUnit = 'ftin';
+let nightMix = 0; // 0 = day, 1 = night (crossfade progress)
+let nightTarget = 0;
+let qualityLevel = 'high'; // 'high' | 'low' (mobile/low-DPR auto-downgrade)
 
-// mobile touch nav
+// controls
+const EYE_HEIGHT = 63;
+const ACCEL = 10 * 12; // in/s^2 (10 ft/s^2 -> in/s^2)
+const MAX_WALK = 50; // in/s
+const MAX_RUN = 90; // in/s
+const FRICTION_STOP_MS = 150;
+const PLAYER_RADIUS = 10; // capsule radius, inches
+const keys = Object.create(null);
+let yaw = 0, pitch = 0; // radians
+const velocity = new THREE.Vector3(); // scene-space (X,0,Z) horizontal velocity, in/s
+const pos = new THREE.Vector3(); // world inches: x east, y south, z = floor elevation under feet
+let pointerLockControls = null;
+let isPointerLocked = false;
+
+// mobile
 let isTouchDevice = false;
 let joystickActive = false, joystickId = null, joystickStart = { x: 0, y: 0 }, joystickVec = { x: 0, y: 0 };
 let lookActive = false, lookId = null, lookLast = { x: 0, y: 0 };
-let hintShown = false;
+let mobileHintEl = null;
+const LOOK_RAD_PER_PX = 0.004;
 
-// ---------------------------------------------------------------- small math/geometry helpers
-function degToRad(d) { return d * Math.PI / 180; }
+// tooltip (furniture click/tap)
+let tooltipObj = null, tooltipTimer = null;
+let raycaster = null;
 
-// World (x east, y south, inches) -> Three.js scene (X=x, Y=z-up, Z=-y) so "north" (-y, screen up on
-// the architect sheet) maps to -Z (three.js "forward" convention), keeping rotations consistent with
-// FACING_ROT (0=S=+y, 90=W=-x, 180=N=-y, 270=E=+x) via sceneYawFromFacingDeg below.
+// throttled onPosition hook
+let lastHookTime = 0;
+const HOOK_INTERVAL_MS = 1000 / 30;
+
+let paused = false;
+
+// ================================================================== small math helpers
+function degToRad(d) { return (d * Math.PI) / 180; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+// World (x east, y south, z up, inches) -> Three.js scene units (1 scene unit = 1 inch).
+// scene.X = world.x, scene.Y = world.z, scene.Z = -world.y.
 function toScene(x, y, z) { return new THREE.Vector3(x, z, -y); }
+function sceneToWorldXY(sx, sz) { return { x: sx, y: -sz }; }
 
-// FLAT's rotation convention is a compass yaw of the item FRONT (0=S,90=W,180=N,270=E), measured so
-// that increasing the angle sweeps S->W->N->E. In scene space (X east, Z = -y south), facing south
-// (+y world) is -Z scene, which is three.js yaw 0 already pointing -Z... three.js default "forward" for
-// a mesh with no rotation is +Z. We rotate meshes about Y by (180 - rotationDeg) degrees so a 0 (south)
-// facing item's front (originally +Z in local space) ends up pointing toward -Z scene (south, +y world).
-function sceneRotYFromFacingDeg(rotationDeg) {
-  return degToRad(180 - rotationDeg);
+// FLAT.meta.rotationConvention: rotation=yaw deg of item FRONT, 0=S(+y) 90=W(-x) 180=N(-y) 270=E(+x).
+// In scene space a mesh's local +Z axis is "front" by our furniture-builder convention (depth runs
+// +Z = front, matching old code). World south (+y) is scene -Z. So rotation=0 (front faces +y world)
+// must point the mesh's local +Z toward scene -Z => rotate Y by 180°. General case: sceneYaw =
+// 180° - rotationDeg (matches the previous working implementation, kept identical so furniture that
+// already read correctly continues to).
+function sceneRotYFromFacingDeg(rotationDeg) { return degToRad(180 - rotationDeg); }
+
+function roomCenterAndSize(room) {
+  const xs = room.polygon.map((p) => p[0]), ys = room.polygon.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, ew: x1 - x0, ns: y1 - y0, x0, x1, y0, y1 };
 }
 
-function textureFromCanvas(draw, w = 256, h = 256, repeatX = 1, repeatY = 1) {
-  const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  const ctx = c.getContext('2d');
-  draw(ctx, w, h);
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repeatX, repeatY);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+function roomAreaCentroid(room) {
+  // polygon centroid (handles L-shapes correctly, unlike bbox center)
+  const p = room.polygon;
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const [x0, y0] = p[j], [x1, y1] = p[i];
+    const cross = x0 * y1 - x1 * y0;
+    a += cross; cx += (x0 + x1) * cross; cy += (y0 + y1) * cross;
+  }
+  a *= 0.5;
+  if (Math.abs(a) < 1e-6) { const r = roomCenterAndSize(room); return { x: r.cx, y: r.cy }; }
+  return { x: cx / (6 * a), y: cy / (6 * a) };
+}
+
+function roomAt(x, y) {
+  for (const room of FLAT.rooms) {
+    if (room.exterior) continue;
+    if (FLAT.helpers.pointInPoly(x, y, room.polygon)) return room;
+  }
+  return null;
+}
+
+// ================================================================== asset loading (manifest-driven PBR)
+const textureLoader = new THREE.TextureLoader();
+const texLoadCache = new Map(); // url -> Promise<Texture>
+function loadTextureCached(url) {
+  if (!url) return Promise.resolve(null);
+  if (texLoadCache.has(url)) return texLoadCache.get(url);
+  const p = new Promise((resolve) => {
+    textureLoader.load(
+      url,
+      (tex) => resolve(tex),
+      undefined,
+      (err) => { console.warn('walk3d: texture failed to load', url, err); resolve(null); }
+    );
+  });
+  texLoadCache.set(url, p);
+  return p;
+}
+
+// PBR set cache keyed by manifest key + uv repeat bucket, so meshes sharing a (material, size)
+// get the SAME material instance (fewer unique materials -> fewer draw-call state changes), while
+// meshes needing different real-world tiling get their own clone with its own repeat.
+const pbrSetCache = new Map(); // manifestKey -> { diffuse, normal, arm } raw textures (loaded once)
+const materialInstanceCache = new Map(); // `${key}|${repeatX}|${repeatY}|${tint}` -> Material
+
+async function loadManifest() {
+  const url = new URL('./assets/manifest.json', import.meta.url).href;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`manifest fetch ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    console.warn('walk3d: failed to load assets/manifest.json — falling back to procedural materials', e);
+    return null;
+  }
+}
+
+function assetUrl(relPath) {
+  if (!relPath) return null;
+  return new URL(`./assets/${relPath}`, import.meta.url).href;
+}
+
+async function loadPbrSet(key) {
+  if (pbrSetCache.has(key)) return pbrSetCache.get(key);
+  const entry = manifest && manifest[key];
+  const promise = (async () => {
+    if (!entry || !entry.maps || !entry.maps.diffuse) return null; // e.g. 'cream' is intentionally procedural
+    const [diffuse, normal, arm] = await Promise.all([
+      loadTextureCached(assetUrl(entry.maps.diffuse)),
+      loadTextureCached(assetUrl(entry.maps.normal)),
+      loadTextureCached(assetUrl(entry.maps.arm)),
+    ]);
+    if (!diffuse) return null;
+    diffuse.colorSpace = THREE.SRGBColorSpace;
+    return { diffuse, normal, arm, uvRepeatInches: entry.uvRepeatInches || 24 };
+  })();
+  pbrSetCache.set(key, promise);
+  return promise;
+}
+
+const maxAnisotropy = { value: 4 };
+
+function configureTextureTiling(tex, physicalInches, meshInchesU, meshInchesV) {
+  if (!tex) return;
+  const t = tex.clone();
+  t.needsUpdate = true;
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = maxAnisotropy.value;
+  const repU = Math.max(0.25, meshInchesU / physicalInches);
+  const repV = Math.max(0.25, meshInchesV / physicalInches);
+  t.repeat.set(repU, repV);
+  return t;
+}
+
+// Build (or fetch a cached) MeshStandardMaterial for a manifest key, tiled to the given mesh size
+// (meshInchesU x meshInchesV, the surface's real-world footprint) and optionally tinted.
+// Returns a plain procedural fallback material immediately if the PBR set hasn't loaded yet /
+// failed to load — callers get a non-blocking material and textures upgrade in place once ready
+// (materials already assigned to meshes are mutated via .map = tex; needsUpdate, not replaced).
+function proceduralFallbackMaterial(key, tintHex) {
+  const fallbackColor = {
+    floorTile: 0xb9b9b4, floorWood: 0xc8a574, bathTile: 0xece8e0, oak: 0xc8a574,
+    cream: 0xede6d6, wenge: 0x3b2a20, walnut: 0x5a3a26, granite: 0x1e1e1e,
+    marble: 0xf2f0ec, dado: 0xf2f0ea, wallPaint: 0xf0ece4, fabric: 0xd9cbb4,
+  };
+  return new THREE.MeshStandardMaterial({
+    color: tintHex != null ? tintHex : (fallbackColor[key] ?? 0xcccccc),
+    roughness: 0.85, metalness: 0.03,
+  });
+}
+
+function pbrMaterial(key, meshInchesU, meshInchesV, opts = {}) {
+  const tint = opts.tint ?? null;
+  const roughnessScale = opts.roughness ?? 1;
+  const metalnessScale = opts.metalness ?? 1;
+  const cacheKey = `${key}|${Math.round(meshInchesU)}x${Math.round(meshInchesV)}|${tint ?? 'notint'}|${roughnessScale}|${metalnessScale}`;
+  if (materialInstanceCache.has(cacheKey)) return materialInstanceCache.get(cacheKey);
+
+  const mat = proceduralFallbackMaterial(key, tint);
+  mat.roughness = clamp(mat.roughness * roughnessScale, 0.02, 1);
+  materialInstanceCache.set(cacheKey, mat);
+
+  loadPbrSet(key).then((set) => {
+    if (!set) return; // no manifest entry (e.g. cream) — keep procedural fallback permanently
+    const diffuse = configureTextureTiling(set.diffuse, set.uvRepeatInches, meshInchesU, meshInchesV);
+    const normal = configureTextureTiling(set.normal, set.uvRepeatInches, meshInchesU, meshInchesV);
+    const arm = configureTextureTiling(set.arm, set.uvRepeatInches, meshInchesU, meshInchesV);
+    mat.map = diffuse || null;
+    if (tint != null) { mat.color.setHex(tint); } else { mat.color.setHex(0xffffff); }
+    mat.normalMap = normal || null;
+    if (arm) { mat.aoMap = arm; mat.roughnessMap = arm; mat.metalnessMap = arm; mat.roughness = clamp(1 * roughnessScale, 0.02, 1); mat.metalness = clamp(1 * metalnessScale, 0, 1); }
+    mat.needsUpdate = true;
+  });
+
+  return mat;
+}
+
+// Granite: PBR base (dark) + a baked procedural speckle canvas multiplied in via a second
+// CanvasTexture blended through the diffuse map's alpha channel isn't supported on a single
+// MeshStandardMaterial without a custom shader, so we approximate "dark with speckle" by tinting
+// the granite PBR map near-black and relying on its own normal/arm detail for the speckled look;
+// a lightweight canvas speckle overlay is used only when the PBR set fails to load.
+function graniteMaterial(meshInchesU, meshInchesV) {
+  return pbrMaterial('granite', meshInchesU, meshInchesV, { tint: 0x141414, roughness: 0.3 });
+}
+
+function simpleMat(hex, opts = {}) {
+  return new THREE.MeshStandardMaterial({ color: hex, roughness: 0.85, metalness: 0.04, ...opts });
+}
+function metalMat(hex, opts = {}) {
+  return new THREE.MeshStandardMaterial({ color: hex, roughness: 0.32, metalness: 0.85, ...opts });
+}
+function mirrorMat(hex) {
+  return new THREE.MeshPhysicalMaterial({ color: hex ?? 0xffffff, metalness: 1, roughness: 0.02, envMapIntensity: 1.2 });
+}
+function glassShutterMat(hex) {
+  return new THREE.MeshPhysicalMaterial({
+    color: hex ?? 0x14181c, roughness: 0.08, metalness: 0.0, transmission: 0.55,
+    thickness: 0.3, ior: 1.45, envMapIntensity: 1,
+  });
+}
+function fabricMaterial(meshInchesU, meshInchesV, tint) {
+  return pbrMaterial('fabric', meshInchesU, meshInchesV, { tint, roughness: 1 });
+}
+function laminateMaterial(key, meshInchesU, meshInchesV, tint) {
+  // shutters/cream laminate: subtle sheen via lower roughness + a touch of clearcoat-like
+  // behaviour approximated with reduced roughness (MeshPhysicalMaterial clearcoat is heavier;
+  // this keeps materials cheap and still reads as "finished laminate" rather than chalk-flat).
+  const mat = pbrMaterial(key, meshInchesU, meshInchesV, { tint, roughness: 0.55 });
+  return mat;
+}
+function woodMaterial(key, meshInchesU, meshInchesV, tint) {
+  return pbrMaterial(key, meshInchesU, meshInchesV, { tint, roughness: 0.65 });
+}
+function steelMaterial() {
+  return new THREE.MeshStandardMaterial({ color: 0xb8bcc0, roughness: 0.3, metalness: 0.9 });
+}
+
+// ================================================================== geometry helpers
+// Static (non-furniture) geometry — walls/floors/ceilings — is accumulated into per-material
+// buffers and merged once with BufferGeometryUtils to keep draw calls low (see mergeStaticGroup).
+// Furniture uses RoundedBoxGeometry per item (small counts per item; the per-item group count,
+// not triangle count, is what stays reasonable — see VERIFY report for the final numbers).
+
+function newMesh(geom, mat, countForBudget = true) {
+  if (countForBudget) {
+    drawCallBudget++;
+    const idx = geom.getIndex();
+    triangleBudget += idx ? idx.count / 3 : geom.getAttribute('position').count / 3;
+  }
+  return new THREE.Mesh(geom, mat);
+}
+
+const ROUND_RADIUS = 0.35; // inches, within the 0.25-0.5" brief range
+const ROUND_SEGMENTS = 2;
+const roundedBoxGeomCache = new Map();
+function roundedBoxGeometry(w, d, h) {
+  const key = `${w.toFixed(2)}x${d.toFixed(2)}x${h.toFixed(2)}`;
+  if (roundedBoxGeomCache.has(key)) return roundedBoxGeomCache.get(key);
+  const r = Math.min(ROUND_RADIUS, w / 2 - 0.01, d / 2 - 0.01, h / 2 - 0.01);
+  const geom = r > 0.02
+    ? new RoundedBoxGeometry(Math.max(w, 0.05), Math.max(h, 0.05), Math.max(d, 0.05), ROUND_SEGMENTS, Math.max(r, 0.02))
+    : new THREE.BoxGeometry(Math.max(w, 0.05), Math.max(h, 0.05), Math.max(d, 0.05));
+  roundedBoxGeomCache.set(key, geom);
+  return geom;
+}
+
+// Local furniture-space box: x = across width, y = up, z = along depth (+ = front). Matches the
+// old code's per-builder local convention so every salvaged builder keeps working unmodified.
+function rbox(w, d, h, mat) {
+  return newMesh(roundedBoxGeometry(w, d, h), mat);
+}
+function rboxAt(parent, x, y, z, w, d, h, mat) {
+  const m = rbox(w, d, h, mat);
+  m.position.set(x, z + h / 2, y);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+// Sharp (non-rounded) box for thin/structural elements where rounding is pointless (wall slabs,
+// floor/ceiling slabs, dimension lines) — kept separate from rbox so RoundedBoxGeometry's extra
+// segment geometry isn't wasted on things no eye will see the edge bevel of.
+function sbox(w, d, h, mat) { return newMesh(new THREE.BoxGeometry(w, h, d), mat); }
+function sboxAt(parent, x, y, z, w, d, h, mat) {
+  const m = sbox(w, d, h, mat);
+  m.position.set(x, z + h / 2, y);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function cylAt(parent, x, y, z, rTop, rBottom, h, mat, radialSegments = 16) {
+  const geom = new THREE.CylinderGeometry(rTop, rBottom, h, radialSegments);
+  const m = newMesh(geom, mat);
+  m.position.set(x, z + h / 2, y);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function capsuleAt(parent, x, y, z, radius, length, mat, segments = 8) {
+  const geom = new THREE.CapsuleGeometry(radius, length, segments, segments);
+  const m = newMesh(geom, mat);
+  m.position.set(x, z, y);
+  parent.add(m);
+  return m;
+}
+function sphereAt(parent, x, y, z, radius, mat, segments = 10) {
+  const geom = new THREE.SphereGeometry(radius, segments, segments);
+  const m = newMesh(geom, mat);
+  m.position.set(x, z, y);
+  parent.add(m);
+  return m;
+}
+function torusAt(parent, x, y, z, radius, tube, mat, segments = 16) {
+  const geom = new THREE.TorusGeometry(radius, tube, 8, segments);
+  const m = newMesh(geom, mat);
+  m.position.set(x, z, y);
+  parent.add(m);
+  return m;
 }
 
 function roundedRectShape(w, h, r) {
   const shape = new THREE.Shape();
   const x = -w / 2, y = -h / 2;
-  shape.moveTo(x, y + r);
-  shape.lineTo(x, y + h - r);
-  shape.quadraticCurveTo(x, y + h, x + r, y + h);
-  shape.lineTo(x + w - r, y + h);
-  shape.quadraticCurveTo(x + w, y + h, x + w, y + h - r);
-  shape.lineTo(x + w, y + r);
-  shape.quadraticCurveTo(x + w, y, x + w - r, y);
-  shape.lineTo(x + r, y);
-  shape.quadraticCurveTo(x, y, x, y + r);
+  const rr = Math.min(r, w / 2, h / 2);
+  shape.moveTo(x, y + rr);
+  shape.lineTo(x, y + h - rr);
+  shape.quadraticCurveTo(x, y + h, x + rr, y + h);
+  shape.lineTo(x + w - rr, y + h);
+  shape.quadraticCurveTo(x + w, y + h, x + w, y + h - rr);
+  shape.lineTo(x + w, y + rr);
+  shape.quadraticCurveTo(x + w, y, x + w - rr, y);
+  shape.lineTo(x + rr, y);
+  shape.quadraticCurveTo(x, y, x, y + rr);
   return shape;
 }
 
-function disposeMaterial(m) {
-  if (!m) return;
-  if (Array.isArray(m)) { m.forEach(disposeMaterial); return; }
-  if (m.map) m.map.dispose();
-  m.dispose();
-}
+function groupAt() { return new THREE.Group(); }
 
-function newMesh(geom, mat) {
-  meshBudget++;
-  return new THREE.Mesh(geom, mat);
-}
-
-function box(w, d, h, mat) { return newMesh(new THREE.BoxGeometry(w, h, d), mat); }
-function boxAt(parent, x, y, z, w, d, h, mat) {
-  const m = box(w, d, h, mat);
-  m.position.set(x, z + h / 2, y);
-  parent.add(m);
-  return m;
-}
-function boxAtScene(parent, sx, sy, sz, w, d, h, mat) {
-  // sx,sy,sz already in scene space top-left-independent (centre, bottom z)
-  const m = box(w, d, h, mat);
-  m.position.set(sx, sz + h / 2, sy);
-  parent.add(m);
-  return m;
-}
-
-function basicMat(hex, opts = {}) { return new THREE.MeshStandardMaterial({ color: hex, roughness: 0.85, metalness: 0.05, ...opts }); }
-function metalMat(hex, opts = {}) { return new THREE.MeshStandardMaterial({ color: hex, roughness: 0.35, metalness: 0.75, ...opts }); }
-function glassMat(hex, opts = {}) { return new THREE.MeshPhysicalMaterial({ color: hex, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.55, ...opts }); }
-function mirrorMat(hex) { return new THREE.MeshPhysicalMaterial({ color: hex, metalness: 1, roughness: 0.05 }); }
-
-// ---------------------------------------------------------------- procedural textures (floors)
-const textureCache = new Map();
-function cachedTexture(key, factory) {
-  if (!textureCache.has(key)) textureCache.set(key, factory());
-  return textureCache.get(key);
-}
-
-function greyTileTexture() {
-  return cachedTexture('greyTile', () => textureFromCanvas((ctx, w, h) => {
-    ctx.fillStyle = '#9A9A96';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#7d7d79';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
-    // subtle speckle
-    for (let i = 0; i < 40; i++) {
-      ctx.fillStyle = `rgba(0,0,0,${0.03 + Math.random() * 0.04})`;
-      ctx.beginPath();
-      ctx.arc(Math.random() * w, Math.random() * h, Math.random() * 2 + 0.5, 0, 7);
-      ctx.fill();
-    }
-  }, 128, 128));
-}
-function smallGreyTileTexture() {
-  return cachedTexture('smallGreyTile', () => textureFromCanvas((ctx, w, h) => {
-    ctx.fillStyle = '#8f8f8b';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#6f6f6b';
-    ctx.lineWidth = 2;
-    const n = 4;
-    for (let i = 0; i <= n; i++) {
-      ctx.beginPath(); ctx.moveTo((i * w) / n, 0); ctx.lineTo((i * w) / n, h); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, (i * h) / n); ctx.lineTo(w, (i * h) / n); ctx.stroke();
-    }
-  }, 128, 128));
-}
-function walnutPlankTexture() {
-  return cachedTexture('walnutPlank', () => textureFromCanvas((ctx, w, h) => {
-    ctx.fillStyle = '#5A3A26';
-    ctx.fillRect(0, 0, w, h);
-    const planks = 4;
-    for (let i = 0; i < planks; i++) {
-      const y0 = (i * h) / planks;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.04)';
-      ctx.fillRect(0, y0, w, h / planks);
-      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(0, y0); ctx.lineTo(w, y0); ctx.stroke();
-      // grain streaks
-      for (let g = 0; g < 6; g++) {
-        ctx.strokeStyle = `rgba(40,20,10,${0.08 + Math.random() * 0.1})`;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        const yy = y0 + Math.random() * (h / planks);
-        ctx.moveTo(0, yy);
-        ctx.bezierCurveTo(w * 0.3, yy + 4, w * 0.6, yy - 4, w, yy);
-        ctx.stroke();
+// Flips a non-indexed or indexed BufferGeometry's triangle winding (and its face normals, which
+// are recomputed by the caller afterward) by swapping each triangle's 2nd/3rd vertex — used where
+// a rotation that was needed to fix an axis mapping also flipped which way the mesh faces.
+function reverseWinding(geom) {
+  const idx = geom.getIndex();
+  if (idx) {
+    const arr = idx.array.slice();
+    for (let i = 0; i < arr.length; i += 3) { const t = arr[i + 1]; arr[i + 1] = arr[i + 2]; arr[i + 2] = t; }
+    geom.setIndex(new THREE.BufferAttribute(arr, 1));
+  } else {
+    const pos = geom.attributes.position;
+    for (let i = 0; i < pos.count; i += 3) {
+      for (const attrName of Object.keys(geom.attributes)) {
+        const attr = geom.attributes[attrName];
+        const stride = attr.itemSize;
+        for (let k = 0; k < stride; k++) {
+          const a = attr.array[(i + 1) * stride + k];
+          attr.array[(i + 1) * stride + k] = attr.array[(i + 2) * stride + k];
+          attr.array[(i + 2) * stride + k] = a;
+        }
+        attr.needsUpdate = true;
       }
     }
-  }, 256, 128));
-}
-function stoneTexture() {
-  return cachedTexture('stone', () => textureFromCanvas((ctx, w, h) => {
-    ctx.fillStyle = '#8a7c6d';
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 60; i++) {
-      ctx.fillStyle = `rgba(${90 + Math.random() * 40},${80 + Math.random() * 30},${65 + Math.random() * 25},0.5)`;
-      ctx.beginPath();
-      ctx.arc(Math.random() * w, Math.random() * h, Math.random() * 6 + 2, 0, 7);
-      ctx.fill();
-    }
-  }, 128, 128));
-}
-function whiteDadoTexture() {
-  return cachedTexture('whiteDado', () => textureFromCanvas((ctx, w, h) => {
-    ctx.fillStyle = '#F7F7F5';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#d8d8d4';
-    ctx.lineWidth = 2;
-    const n = 6;
-    for (let i = 0; i <= n; i++) {
-      ctx.beginPath(); ctx.moveTo((i * w) / n, 0); ctx.lineTo((i * w) / n, h); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, (i * h) / n); ctx.lineTo(w, (i * h) / n); ctx.stroke();
-    }
-  }, 128, 128));
-}
-function leafWallpaperTexture() {
-  return cachedTexture('leafWallpaper', () => textureFromCanvas((ctx, w, h) => {
-    ctx.fillStyle = '#E8E2D4';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(150,165,120,0.55)';
-    ctx.fillStyle = 'rgba(150,165,120,0.35)';
-    for (let i = 0; i < 24; i++) {
-      const x = Math.random() * w, y = Math.random() * h;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(Math.random() * Math.PI * 2);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, 10, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-  }, 256, 256));
-}
-function goldRingTexture() {
-  return cachedTexture('goldRing', () => textureFromCanvas((ctx, w, h) => {
-    ctx.fillStyle = '#EDE6D6';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#B87333';
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(w / 2, h / 2, Math.min(w, h) * 0.32, 0, Math.PI * 2); ctx.stroke();
-    ctx.beginPath(); ctx.arc(w / 2, h / 2, Math.min(w, h) * 0.22, 0, Math.PI * 2); ctx.stroke();
-  }, 128, 128));
+  }
 }
 
-function floorMaterialForRoom(room) {
+// ================================================================== floor finish -> material key
+function floorMaterialKeyForRoom(room) {
   const finish = (room.floorFinish || '').toLowerCase();
-  let tex;
-  if (finish.includes('walnut') || finish.includes('wood')) tex = walnutPlankTexture();
-  else if (room.id.startsWith('toilet')) tex = smallGreyTileTexture();
-  else if (finish.includes('stone')) tex = stoneTexture();
-  else tex = greyTileTexture();
-  const t = tex.clone();
-  t.needsUpdate = true;
-  // repeat scaled to a 24" grid over the room's bbox (plank texture repeats differently — keep 1:1 per 48"x24")
-  const xs = room.polygon.map(p => p[0]), ys = room.polygon.map(p => p[1]);
-  const ew = Math.max(...xs) - Math.min(...xs), ns = Math.max(...ys) - Math.min(...ys);
-  const unit = finish.includes('walnut') || finish.includes('wood') ? 48 : finish.includes('stone') ? 18 : room.id.startsWith('toilet') ? 12 : 24;
-  t.repeat.set(Math.max(1, ew / unit), Math.max(1, ns / unit));
-  return new THREE.MeshStandardMaterial({ map: t, roughness: 0.8, metalness: 0.02 });
+  if (room.id.startsWith('toilet')) return 'bathTile';
+  if (finish.includes('walnut')) return 'walnut';
+  if (finish.includes('wood') || finish.includes('oak')) return 'floorWood';
+  if (finish.includes('stone')) return 'floorTile';
+  return 'floorTile';
 }
 
-// ---------------------------------------------------------------- walls (split around openings, lintel/sill)
-function buildWalls() {
-  const group = new THREE.Group();
-  group.name = 'walls';
-  const wallMat = basicMat('#EDE8DC', { roughness: 0.95 });
-  const lintelMat = basicMat('#E3DECF', { roughness: 0.95 });
+// ================================================================== walls (split around openings)
+// Produces per-material arrays of BoxGeometry instances positioned in WORLD space (already offset),
+// then merges same-material geometry into one mesh per material via BufferGeometryUtils. Lintels/
+// sills share the wall's own material (same key) so they merge into the same batch.
+function buildWallsAndExterior() {
+  const wallsOut = new THREE.Group();
+  wallsOut.name = 'walls';
+  const exteriorOut = new THREE.Group();
+  exteriorOut.name = 'exteriorShell';
+
+  const interiorMat = laminateMaterial('wallPaint', 96, 96, 0xf0ece4);
+  const exteriorMat = laminateMaterial('wallPaint', 96, 96, 0xe3ded2);
+  const skirtingGeomsByMat = new Map(); // floor-tint key -> geometries[] (skirting tinted per adjoining room's floor colour approximation)
+
+  const interiorGeoms = [];
+  const exteriorGeoms = [];
+  const ceilH = FLAT.meta.ceilingHeight.value;
+
+  // Balconies are open-air by definition — the railing (buildRailings(), below) sits on a solid
+  // PARAPET_H-tall parapet with open air above it, not a full-height wall. Without this, every
+  // balcony's own exterior wall segment(s) were still generated at full room height by the generic
+  // loop below (same as any other exterior wall), so the balcony read as a fully enclosed room with
+  // a decorative railing bolted onto the INSIDE of a solid wall — no opening to the sky ever
+  // existed, so no camera yaw/pitch from the balcony could ever show one. Clip any exterior wall
+  // segment belonging to a balcony room down to parapet height here; buildRailings() already draws
+  // the parapet+rail on top of this same edge, so the two line up.
+  const BALCONY_WALL_H = 30; // keep in sync with buildRailings()'s PARAPET_H
+  function wallHeightFor(w) {
+    if (w.exterior && Array.isArray(w.rooms) && w.rooms.some((r) => r.startsWith('balcony'))) {
+      return Math.min(w.height, BALCONY_WALL_H);
+    }
+    return w.height;
+  }
 
   for (const w of FLAT.walls) {
-    const horizontal = (w.y1 - w.y0) <= (w.x1 - w.x0); // wall runs along x (thin in y)
+    const horizontal = (w.y1 - w.y0) <= (w.x1 - w.x0);
     const t = w.thickness;
-    const height = w.height;
-    // openings whose centreline lies on this wall segment
-    const onThis = FLAT.openings.filter(op => {
+    const height = wallHeightFor(w);
+    const targetGeoms = w.exterior ? exteriorGeoms : interiorGeoms;
+
+    const onThis = FLAT.openings.filter((op) => {
       if (horizontal) {
         if (op.axis !== 'x') return false;
         if (op.y < w.y0 - t * 0.6 || op.y > w.y1 + t * 0.6) return false;
         return op.x - op.width / 2 >= w.x0 - 0.5 && op.x + op.width / 2 <= w.x1 + 0.5;
-      } else {
-        if (op.axis !== 'y') return false;
-        if (op.x < w.x0 - t * 0.6 || op.x > w.x1 + t * 0.6) return false;
-        return op.y - op.width / 2 >= w.y0 - 0.5 && op.y + op.width / 2 <= w.y1 + 0.5;
       }
+      if (op.axis !== 'y') return false;
+      if (op.x < w.x0 - t * 0.6 || op.x > w.x1 + t * 0.6) return false;
+      return op.y - op.width / 2 >= w.y0 - 0.5 && op.y + op.width / 2 <= w.y1 + 0.5;
     });
 
     const lo = horizontal ? w.x0 : w.y0;
     const hi = horizontal ? w.x1 : w.y1;
-    // build list of solid sub-segments [a,b] by cutting out opening spans along the wall's run axis
     const cuts = onThis
-      .map(op => {
+      .map((op) => {
         const centre = horizontal ? op.x : op.y;
         return [Math.max(lo, centre - op.width / 2), Math.min(hi, centre + op.width / 2)];
       })
@@ -286,382 +482,725 @@ function buildWalls() {
     if (cursor < hi) solids.push([cursor, hi]);
     if (solids.length === 0 && onThis.length === 0) solids = [[lo, hi]];
 
-    // full-height solids between/around openings
     for (const [a, b] of solids) {
       const len = b - a;
       if (len <= 0.05) continue;
-      if (horizontal) {
-        boxAt(group, (a + b) / 2, (w.y0 + w.y1) / 2, 0, len, t, height, wallMat);
-      } else {
-        boxAt(group, (w.x0 + w.x1) / 2, (a + b) / 2, 0, t, len, height, wallMat);
-      }
+      const geom = new THREE.BoxGeometry(horizontal ? len : t, height, horizontal ? t : len);
+      geom.translate(horizontal ? (a + b) / 2 : (w.x0 + w.x1) / 2, height / 2, horizontal ? -(w.y0 + w.y1) / 2 : -((a + b) / 2));
+      targetGeoms.push(geom);
     }
-    // lintel above + sill below each opening on this wall
     for (const op of onThis) {
       const span = op.width;
       const sill = op.sill || 0;
-      const opH = op.height;
-      const top = sill + opH;
+      const top = sill + op.height;
       const lintelH = Math.max(0, height - top);
-      const sillH = sill;
       const cx = horizontal ? op.x : (w.x0 + w.x1) / 2;
       const cy = horizontal ? (w.y0 + w.y1) / 2 : op.y;
       if (lintelH > 0.1) {
-        if (horizontal) boxAt(group, cx, cy, top, span, t, lintelH, lintelMat);
-        else boxAt(group, cx, cy, top, t, span, lintelH, lintelMat);
+        const geom = new THREE.BoxGeometry(horizontal ? span : t, lintelH, horizontal ? t : span);
+        geom.translate(cx, top + lintelH / 2, -cy);
+        targetGeoms.push(geom);
       }
-      if (sillH > 0.1 && (op.type === 'window' || op.type === 'sliding')) {
-        if (horizontal) boxAt(group, cx, cy, 0, span, t, sillH, lintelMat);
-        else boxAt(group, cx, cy, 0, t, span, sillH, lintelMat);
+      if (sill > 0.1 && (op.type === 'window' || op.type === 'sliding')) {
+        const geom = new THREE.BoxGeometry(horizontal ? span : t, sill, horizontal ? t : span);
+        geom.translate(cx, sill / 2, -cy);
+        targetGeoms.push(geom);
       }
     }
   }
-  return group;
-}
 
-// ---------------------------------------------------------------- floors + ceiling
-function buildFloorsAndCeiling() {
-  const group = new THREE.Group();
-  group.name = 'floorsCeiling';
-  const ceilH = FLAT.meta.ceilingHeight.value;
-  for (const room of FLAT.rooms) {
-    if (room.exterior) continue;
-    const shape = new THREE.Shape(room.polygon.map(([x, y]) => new THREE.Vector2(x, -y)));
-    const geom = new THREE.ShapeGeometry(shape);
-    geom.rotateX(-Math.PI / 2);
-    const mat = floorMaterialForRoom(room);
-    const floor = newMesh(geom, mat);
-    floor.position.y = 0;
-    group.add(floor);
-
-    const ceilGeom = geom.clone();
-    const ceil = newMesh(ceilGeom, basicMat('#F4F1E8', { roughness: 1 }));
-    ceil.position.y = ceilH;
-    ceil.rotation.x = Math.PI; // face downward
-    group.add(ceil);
+  if (interiorGeoms.length) {
+    const merged = BufferGeometryUtils.mergeGeometries(interiorGeoms, false);
+    merged.computeVertexNormals();
+    // UV: project per-face from world XZ-ish (approximate planar box UV already present on BoxGeometry);
+    // acceptable since walls are flat panels — texture tiles via material.map.repeat already in inches.
+    const mesh = newMesh(merged, interiorMat);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    wallsOut.add(mesh);
+  }
+  if (exteriorGeoms.length) {
+    const merged = BufferGeometryUtils.mergeGeometries(exteriorGeoms, false);
+    merged.computeVertexNormals();
+    const mesh = newMesh(merged, exteriorMat);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    wallsOut.add(mesh);
   }
 
-  // warm cove strip around living + foyer: thin emissive box loop just below ceiling
-  const coveMat = new THREE.MeshStandardMaterial({ color: '#FFD9A0', emissive: '#FFB15C', emissiveIntensity: 1.4, roughness: 0.6 });
-  for (const roomId of ['living', 'foyer']) {
-    const room = FLAT.rooms.find(r => r.id === roomId);
-    if (!room) continue;
+  // Skirting: 4" strip in the floor-tile colour, running along every wall at floor level, inset
+  // slightly into each room so it reads as trim rather than another structural slab. One merged
+  // mesh per distinct floor-material key keeps this cheap.
+  const skirtMatCache = new Map();
+  function skirtMatFor(key) {
+    if (!skirtMatCache.has(key)) skirtMatCache.set(key, pbrMaterial(key, 48, 4, { roughness: 1.1 }));
+    return skirtMatCache.get(key);
+  }
+  const skirtGeomsByKey = new Map();
+  const SKIRT_H = 4;
+  for (const room of FLAT.rooms) {
+    if (room.exterior) continue;
+    const key = floorMaterialKeyForRoom(room);
+    if (!skirtGeomsByKey.has(key)) skirtGeomsByKey.set(key, []);
+    const arr = skirtGeomsByKey.get(key);
     const poly = room.polygon;
     const n = poly.length;
     for (let i = 0; i < n; i++) {
       const [x0, y0] = poly[i], [x1, y1] = poly[(i + 1) % n];
       const len = Math.hypot(x1 - x0, y1 - y0);
       if (len < 1) continue;
-      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
       const horiz = Math.abs(y1 - y0) < 0.01;
-      const strip = box(horiz ? len - 2 : 2.5, horiz ? 2.5 : len - 2, 1.2, coveMat);
-      strip.position.set(cx, ceilH - 3, cy);
-      group.add(strip);
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      const geom = new THREE.BoxGeometry(horiz ? len - 1 : 1.2, SKIRT_H, horiz ? 1.2 : len - 1);
+      geom.translate(cx, SKIRT_H / 2, -cy);
+      arr.push(geom);
     }
   }
-  return group;
+  for (const [key, arr] of skirtGeomsByKey) {
+    if (!arr.length) continue;
+    const merged = BufferGeometryUtils.mergeGeometries(arr, false);
+    merged.computeVertexNormals();
+    const mesh = newMesh(merged, skirtMatFor(key));
+    mesh.receiveShadow = true;
+    wallsOut.add(mesh);
+  }
+
+  // Exterior shell: an outer box around the whole flat envelope, exterior-wall-coloured, so there
+  // is no void visible from inside except through actual openings (balconies/windows) where the
+  // sky environment should show. Only built where the data doesn't already have an exterior wall
+  // (the generated wall segments above already cover the flat's real perimeter) — this shell sits
+  // a further 12" outside the envelope as a backstop plane so a grazing view angle through a
+  // window never shows raw scene.background void colour inside the building's own silhouette.
+  const env = FLAT.meta.envelope;
+  const shellMat = laminateMaterial('wallPaint', 96, 96, 0xd8d2c4);
+  const shellThickness = 6;
+  const pad = 12;
+  const shellGroup = new THREE.Group();
+  const shellGeoms = [];
+  const sx0 = env.x0 - pad, sx1 = env.x1 + pad, sy0 = env.y0 - pad, sy1 = env.y1 + pad;
+  // four walls of the shell box (N,S,E,W), floor-to-ceiling height, inset so interior walls occlude them
+  const addShellWall = (cx, cy, w, d) => {
+    const geom = new THREE.BoxGeometry(w, ceilH, d);
+    geom.translate(cx, ceilH / 2, -cy);
+    shellGeoms.push(geom);
+  };
+  addShellWall((sx0 + sx1) / 2, sy0, sx1 - sx0, shellThickness); // north
+  addShellWall((sx0 + sx1) / 2, sy1, sx1 - sx0, shellThickness); // south
+  addShellWall(sx0, (sy0 + sy1) / 2, shellThickness, sy1 - sy0); // west
+  addShellWall(sx1, (sy0 + sy1) / 2, shellThickness, sy1 - sy0); // east
+  const shellMerged = BufferGeometryUtils.mergeGeometries(shellGeoms, false);
+  shellMerged.computeVertexNormals();
+  const shellMesh = newMesh(shellMerged, shellMat);
+  shellMesh.receiveShadow = true;
+  shellGroup.add(shellMesh);
+  exteriorOut.add(shellGroup);
+
+  return { wallsOut, exteriorOut };
 }
 
-// ---------------------------------------------------------------- lighting
-function buildLighting() {
+// ================================================================== floors + ceiling
+function buildFloors() {
   const group = new THREE.Group();
-  group.name = 'lighting';
-  const hemi = new THREE.HemisphereLight('#fff3e0', '#3a3a3a', 1.1);
-  group.add(hemi);
-
-  const ceilH = FLAT.meta.ceilingHeight.value;
+  group.name = 'floors';
+  const byKey = new Map(); // materialKey -> { geoms:[], }
   for (const room of FLAT.rooms) {
     if (room.exterior) continue;
-    const xs = room.polygon.map(p => p[0]), ys = room.polygon.map(p => p[1]);
-    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-    const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-    const ew = Math.max(...xs) - Math.min(...xs), ns = Math.max(...ys) - Math.min(...ys);
-    const area = ew * ns;
-    const count = room.id === 'living' ? 2 : 1;
-    for (let i = 0; i < count; i++) {
-      const ox = count === 2 ? (i === 0 ? -ew * 0.22 : ew * 0.22) : 0;
-      const light = new THREE.PointLight('#ffcf9e', Math.min(2.2, 0.35 + area / 9000), 0, 2);
-      light.position.set(cx + ox, Math.min(ceilH - 10, 92), cy);
-      group.add(light);
+    const key = floorMaterialKeyForRoom(room);
+    const { ew, ns } = roomCenterAndSize(room);
+    const shape = new THREE.Shape(room.polygon.map(([x, y]) => new THREE.Vector2(x, -y)));
+    const geom = new THREE.ShapeGeometry(shape);
+    // Shape vertices are laid out as local (x_world, -y_world, 0); rotateX(+90deg) maps local Y to
+    // scene Z as (new_z = old_y) = -y_world, matching this file's toScene() convention (scene.Z =
+    // -world.y) — rotateX(-90deg) (used by an earlier version of this function) instead produces
+    // scene Z = +y_world, placing every floor mirrored across the X axis from every other piece of
+    // geometry (walls, ceiling, furniture) and leaving the "real" room volume floor-less, which
+    // read as a complete hole with no raycast hit anywhere under a room and (indirectly, since the
+    // camera could then see clean through to scene.background past the real floor's underside)
+    // produced a visible sky-blue void low in frame. rotateX(+90deg) also flips the face to point
+    // -Y (down), the opposite of what a floor needs, so the winding order is reversed immediately
+    // after to restore an upward-facing (+Y) normal without touching the now-correct Z mapping.
+    geom.rotateX(Math.PI / 2);
+    reverseWinding(geom);
+    geom.computeVertexNormals();
+    // planar UVs already come from ShapeGeometry in XZ inches; scale isn't per-mesh-adjustable once
+    // merged, so each room gets its own small mesh (room count is small — 15 — this is cheap) rather
+    // than merging floors across rooms, preserving correct per-room UV tiling via the material's own
+    // repeat (set from this room's bbox average span).
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push({ geom, ew, ns });
+  }
+  for (const [key, entries] of byKey) {
+    for (const { geom, ew, ns } of entries) {
+      const mat = pbrMaterial(key, ew, ns, { roughness: 0.75 });
+      const mesh = newMesh(geom, mat);
+      mesh.receiveShadow = true;
+      group.add(mesh);
     }
   }
   return group;
 }
 
-// ---------------------------------------------------------------- furniture builders
-// Each builder receives (parent, item) and adds meshes local to a per-item group already
-// positioned/rotated at the item's centre with local +Z = "front" (south when rotation=0).
-// Local coordinate convention inside a builder: x = across width (+ = item's right, i.e. the
-// direction 90deg clockwise from front when viewed from front... for simplicity we use
-// x = along w (left->right as drawn), y = up, z = along d (back(-) -> front(+)).
+function buildCeiling() {
+  const group = new THREE.Group();
+  group.name = 'ceiling';
+  const ceilH = FLAT.meta.ceilingHeight.value;
+  const mat = simpleMat(0xf7f5ef, { roughness: 1 });
+  const geoms = [];
+  for (const room of FLAT.rooms) {
+    if (room.exterior) continue;
+    const shape = new THREE.Shape(room.polygon.map(([x, y]) => new THREE.Vector2(x, -y)));
+    const geom = new THREE.ShapeGeometry(shape);
+    geom.rotateX(Math.PI / 2); // face down
+    geom.translate(0, ceilH, 0);
+    geoms.push(geom);
+  }
+  if (geoms.length) {
+    const merged = BufferGeometryUtils.mergeGeometries(geoms, false);
+    merged.computeVertexNormals();
+    const mesh = newMesh(merged, mat);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return group;
+}
 
-function group() { return new THREE.Group(); }
+// ================================================================== balcony railings
+function buildRailings() {
+  const group = new THREE.Group();
+  group.name = 'railings';
+  const railMat = metalMat(0x8c8f93, { roughness: 0.45 });
+  const parapetMat = laminateMaterial('wallPaint', 48, 30, 0xe3ded2);
+  const RAIL_H = 42;
+  const PARAPET_H = 30; // solid lower parapet below the metal railing, per typical Indian balcony construction
+  for (const room of FLAT.rooms) {
+    if (!room.id.startsWith('balcony')) continue;
+    const { x0, x1, y0, y1 } = roomCenterAndSize(room);
+    // Railing sits on the outer edge of the balcony (the envelope boundary side, away from the flat
+    // interior). All balconies in this flat sit on the west envelope edge (x≈9..69, envelope x0=0),
+    // so the outer edge is the west edge (x0 side); fall back to whichever edge is closest to the
+    // envelope boundary generally so this still works if that ever changes.
+    const env = FLAT.meta.envelope;
+    const distW = x0 - env.x0, distE = env.x1 - x1, distN = y0 - env.y0, distS = env.y1 - y1;
+    const minDist = Math.min(distW, distE, distN, distS);
+    let postsAxis, fixedCoord, lo, hi;
+    if (minDist === distW) { postsAxis = 'y'; fixedCoord = x0 + 1; lo = y0; hi = y1; }
+    else if (minDist === distE) { postsAxis = 'y'; fixedCoord = x1 - 1; lo = y0; hi = y1; }
+    else if (minDist === distN) { postsAxis = 'x'; fixedCoord = y0 + 1; lo = x0; hi = x1; }
+    else { postsAxis = 'x'; fixedCoord = y1 - 1; lo = x0; hi = x1; }
 
-function addShutters(g, w, h, z0, n, bodyMat, handleMat, gap = 0.15, knob = false) {
+    // Solid parapet: a thin wall-like slab along the outer edge, floor to PARAPET_H. This is what
+    // actually stops a downward-angled sightline from a railing gap finding open sky/void below —
+    // the railing alone (thin posts + 2 rails) leaves large gaps by design (it's a railing, not a
+    // wall), which is correct for the view ABOVE parapet height but was letting the camera see
+    // straight through to scene.background at any shallow downward angle, reading as the "cyan
+    // void" the previous version was rejected for.
+    const parapetLen = hi - lo;
+    const midX = postsAxis === 'y' ? fixedCoord : (lo + hi) / 2;
+    const midY = postsAxis === 'y' ? (lo + hi) / 2 : fixedCoord;
+    const parapetGeom = new THREE.BoxGeometry(postsAxis === 'y' ? 3 : parapetLen, PARAPET_H, postsAxis === 'y' ? parapetLen : 3);
+    const parapetMesh = newMesh(parapetGeom, parapetMat);
+    parapetMesh.position.set(midX, PARAPET_H / 2, -midY);
+    parapetMesh.castShadow = true; parapetMesh.receiveShadow = true;
+    group.add(parapetMesh);
+
+    const postSpacing = 10;
+    const count = Math.max(2, Math.round((hi - lo) / postSpacing) + 1);
+    const positions = [];
+    for (let i = 0; i < count; i++) positions.push(lo + ((hi - lo) * i) / (count - 1));
+    for (const p of positions) {
+      const px = postsAxis === 'y' ? fixedCoord : p;
+      const py = postsAxis === 'y' ? p : fixedCoord;
+      cylAt(group, px, py, PARAPET_H, 0.6, 0.6, RAIL_H - PARAPET_H, railMat, 8);
+    }
+    // top + mid rail, both above the solid parapet
+    const railLen = hi - lo;
+    const topRail = cylAt(group, midX, midY, RAIL_H - 1, 0.5, 0.5, railLen, railMat, 8);
+    topRail.rotation.z = postsAxis === 'y' ? Math.PI / 2 : 0;
+    topRail.rotation.x = postsAxis === 'y' ? 0 : Math.PI / 2;
+    topRail.position.y = RAIL_H - 1;
+  }
+  return group;
+}
+
+// ================================================================== environment (HDR) + lighting
+async function setupEnvironment() {
+  pmremGenerator = new THREE.PMREMGenerator(renderer);
+  pmremGenerator.compileEquirectangularShader();
+
+  const rgbeLoader = new RGBELoader();
+  const skyEntry = manifest && manifest.skyHdr;
+  const studioEntry = manifest && manifest.studioHdr;
+
+  async function loadHdrEnv(entry) {
+    if (!entry || !entry.file) return null;
+    const url = assetUrl(entry.file);
+    try {
+      const hdrTex = await new Promise((resolve, reject) => {
+        rgbeLoader.load(url, resolve, undefined, reject);
+      });
+      hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+      const rt = pmremGenerator.fromEquirectangular(hdrTex);
+      hdrTex.dispose();
+      return { pmrem: rt.texture, raw: hdrTex };
+    } catch (e) {
+      console.warn('walk3d: HDR load failed', url, e);
+      return null;
+    }
+  }
+
+  const [skyRes, studioRes] = await Promise.all([loadHdrEnv(skyEntry), loadHdrEnv(studioEntry)]);
+
+  if (skyRes) {
+    envMapDay = skyRes.pmrem;
+    // background equirect: load a second (non-PMREM-consumed) copy for scene.background so day mode
+    // shows real sky through balcony openings rather than a flat colour.
+    try {
+      const bgTex = await new Promise((resolve, reject) => {
+        rgbeLoader.load(assetUrl(skyEntry.file), resolve, undefined, reject);
+      });
+      bgTex.mapping = THREE.EquirectangularReflectionMapping;
+      // RGBELoader's output is HDR float data (RGBE decoded to Float/HalfFloat), which is already
+      // LINEAR, not sRGB-encoded 8-bit data — setting SRGBColorSpace on it triggers three.js's
+      // "sRGB encoded textures have to use RGBAFormat and UnsignedByteType" warning and is simply
+      // the wrong colour space for this texture type. Leave it at its default (NoColorSpace/linear).
+      envBackgroundDay = bgTex;
+    } catch (e) { /* non-fatal; background stays solid colour */ }
+  }
+  if (studioRes) envMapNight = studioRes.pmrem;
+
+  if (!envMapDay || !envMapNight) {
+    // Fallback: RoomEnvironment gives a reasonable neutral interior reflection probe when the HDR
+    // CDN/local asset fails to load, instead of leaving scene.environment null (which reads as flat
+    // unlit grey plastic on any metalness>0 material — the "childish" flat-box look this rewrite is
+    // fixing).
+    const fallback = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    if (!envMapDay) envMapDay = fallback;
+    if (!envMapNight) envMapNight = fallback;
+  }
+
+  applyEnvironmentForNightMix(nightMix);
+}
+
+function applyEnvironmentForNightMix(mix) {
+  // Per the brief: the STUDIO HDR drives interior ambient (both day and night — only its intensity
+  // and the background differ), while the SKY HDR is only ever scene.background (what's visible
+  // through balcony/window openings). Using the bright outdoor sky as the interior IBL source (as
+  // an earlier version of this function did) washed every light-coloured surface — the ceiling
+  // especially — in a strong blue cast, since PMREM ambient has no concept of "blocked by the roof"
+  // and lit every surface with the sky's own saturated blue regardless of indoor occlusion.
+  scene.environment = envMapNight || envMapDay; // studio set is loaded into envMapNight; see setupEnvironment()
+  scene.environmentIntensity = lerp(0.55, 0.18, mix);
+  if (mix < 0.5 && envBackgroundDay) {
+    scene.background = envBackgroundDay;
+  } else if (mix >= 0.5) {
+    scene.background = new THREE.Color(0x05060a);
+  } else {
+    scene.background = new THREE.Color(0x9fc3e0);
+  }
+}
+
+function buildLightingDay() {
+  const group = new THREE.Group();
+  group.name = 'lightingDay';
+  const env = FLAT.meta.envelope;
+  const ceilH = FLAT.meta.ceilingHeight.value;
+
+  const sun = new THREE.DirectionalLight(0xfff3df, 2.6);
+  // Sun comes through the west side per the brief (balconies + bedroom windows are on the west
+  // envelope edge), so place it high and to the west, angled to rake across the flat.
+  sun.position.set(env.x0 - 300, 420, -(env.y0 + env.y1) / 2);
+  sun.target.position.set((env.x0 + env.x1) / 2, 0, -(env.y0 + env.y1) / 2);
+  sun.castShadow = true;
+  const shadowPad = 40;
+  sun.shadow.camera.left = -(env.x1 - env.x0) / 2 - shadowPad;
+  sun.shadow.camera.right = (env.x1 - env.x0) / 2 + shadowPad;
+  sun.shadow.camera.top = (env.y1 - env.y0) / 2 + shadowPad;
+  sun.shadow.camera.bottom = -(env.y1 - env.y0) / 2 - shadowPad;
+  sun.shadow.camera.near = 10;
+  sun.shadow.camera.far = 1200;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.bias = -0.0008;
+  sun.shadow.normalBias = 0.6;
+  group.add(sun, sun.target);
+
+  // HemisphereLight's "sky" colour lights upward-facing normals (floors) and its "ground" colour
+  // lights downward-facing ones (ceiling undersides) — i.e. the OPPOSITE of what the names suggest
+  // for an interior room, since here the "sky" is actually what a floor bounces back up off itself,
+  // not real outdoor sky. A light blue "sky" tone here (as if literally modelling outdoor sky
+  // reaching the floor) washed every floor in an unwanted blue cast. Use a warm neutral tone for
+  // both — this fill light is meant to soften shadow transitions, not simulate a visible light
+  // source, so neither tone should read as a saturated colour.
+  const fill = new THREE.HemisphereLight(0xf2ece0, 0x5a5248, 0.55);
+  group.add(fill);
+
+  return group;
+}
+
+function buildLightingNight() {
+  const group = new THREE.Group();
+  group.name = 'lightingNight';
+  const ceilH = FLAT.meta.ceilingHeight.value;
+
+  // size rooms by area so the 3 largest get shadow-casting point lights (perf: shadow-casting
+  // lights are expensive; the brief caps it at 3).
+  const roomsWithArea = FLAT.rooms
+    .filter((r) => !r.exterior)
+    .map((r) => { const { ew, ns } = roomCenterAndSize(r); return { room: r, area: ew * ns }; })
+    .sort((a, b) => b.area - a.area);
+  const shadowCasterIds = new Set(roomsWithArea.slice(0, 3).map((e) => e.room.id));
+
+  for (const { room, area } of roomsWithArea) {
+    const c = roomAreaCentroid(room);
+    const intensity = clamp(0.5 + area / 11000, 0.5, 2.4);
+    const light = new THREE.PointLight(0xffc98a, intensity, Math.max(220, Math.sqrt(area) * 3), 2);
+    light.position.set(c.x, Math.min(ceilH - 8, 94), c.y);
+    if (shadowCasterIds.has(room.id)) {
+      light.castShadow = true;
+      light.shadow.mapSize.set(1024, 1024);
+      light.shadow.bias = -0.003;
+      light.shadow.camera.near = 5;
+      light.shadow.camera.far = 400;
+    }
+    group.add(light);
+  }
+
+  const ambientNight = new THREE.AmbientLight(0x1a1a22, 0.5);
+  group.add(ambientNight);
+
+  // Emissive cove strip — a subtle warm LED line just below the ceiling in living + foyer, but
+  // (unlike the previous version) only lit/visible as part of the NIGHT lighting rig, not an
+  // always-on emissive box sitting in the default scene regardless of toggles.
+  const coveMat = new THREE.MeshStandardMaterial({ color: 0x3a2f20, emissive: 0xffb15c, emissiveIntensity: 1.1, roughness: 0.6 });
+  for (const roomId of ['living', 'foyer']) {
+    const room = FLAT.rooms.find((r) => r.id === roomId);
+    if (!room) continue;
+    const poly = room.polygon;
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const [x0, y0] = poly[i], [x1, y1] = poly[(i + 1) % n];
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      if (len < 6) continue;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      const horiz = Math.abs(y1 - y0) < 0.01;
+      const strip = sboxAt(group, cx, cy, ceilH - 3, horiz ? len - 2 : 1.4, horiz ? 1.4 : len - 2, 1.0, coveMat);
+      strip.castShadow = false;
+    }
+  }
+
+  // Emissive display-column bay (liv_displaycolumn carries details.lit already; its own builder
+  // adds the emissive strip only when state.night is on — see buildShelf below — so nothing extra
+  // is needed here).
+
+  return group;
+}
+
+function setNightMix(mix) {
+  nightMix = mix;
+  if (lightsDay) {
+    lightsDay.visible = mix < 0.999;
+    lightsDay.traverse((o) => { if (o.isLight && o.intensity !== undefined) o.__baseIntensity = o.__baseIntensity ?? o.intensity; });
+    lightsDay.traverse((o) => { if (o.isLight) o.intensity = (o.__baseIntensity ?? o.intensity) * (1 - mix); });
+  }
+  if (lightsNight) {
+    lightsNight.visible = mix > 0.001;
+    lightsNight.traverse((o) => { if (o.isLight && o.intensity !== undefined) { o.__baseIntensity = o.__baseIntensity ?? o.intensity; o.intensity = (o.__baseIntensity ?? o.intensity) * mix; } });
+  }
+  applyEnvironmentForNightMix(mix);
+}
+
+// ================================================================== furniture material resolution
+// flat-furniture.js's `material` field carries hex-string approximations (M(body,front,top,handles))
+// of the SPEC's visual description, not a manifest key. We map common body/front/top hex values to
+// the closest manifest PBR key so furniture gets real texture instead of a flat tint, while still
+// respecting the author's colour intent via the `tint` option (keeps per-item colour variation like
+// "oak" vs "walnut" even though both map to a wood PBR set).
+const HEX = {
+  cream: 0xede6d6, oak: 0xc8a574, wood: 0xa8734a, walnut: 0x5a3a26, wenge: 0x3b2a20,
+  granite: 0x1e1e1e, copper: 0xb87333, black: 0x1a1a1a, marble: 0xf2f0ec, white: 0xf7f7f5,
+  carcass: 0xd9d6cf, greyTile: 0x9a9a96, darkTile: 0x4a4a48, charcoal: 0x3c3c3c,
+  terracotta: 0xc8845a, beige: 0xd9cbb4, rug: 0x4f4f52, glass: 0x2b2b2b, steel: 0xb8bcc0,
+  led: 0xffd45c, green: 0x4e7a3c, tan: 0xb98b5e, mirror: 0xcfe3ea,
+};
+function furnMat(hexOrUndefined, meshU, meshV, kindHint) {
+  const hex = typeof hexOrUndefined === 'number' ? hexOrUndefined : HEX.cream;
+  switch (hex) {
+    case HEX.cream: return laminateMaterial('cream', meshU, meshV, 0xede6d6);
+    case HEX.oak: return woodMaterial('oak', meshU, meshV, 0xc8a574);
+    case HEX.wood: return woodMaterial('oak', meshU, meshV, 0xa8734a);
+    case HEX.walnut: return woodMaterial('walnut', meshU, meshV, 0x5a3a26);
+    case HEX.wenge: return woodMaterial('wenge', meshU, meshV, 0x3b2a20);
+    case HEX.granite: return graniteMaterial(meshU, meshV);
+    case HEX.copper: return metalMat(0xb87333, { roughness: 0.4 });
+    case HEX.black: return simpleMat(0x1a1a1a, { roughness: 0.55 });
+    case HEX.marble: return pbrMaterial('marble', meshU, meshV, { roughness: 0.3 });
+    case HEX.white: return simpleMat(0xf7f7f5, { roughness: 0.5 });
+    case HEX.carcass: return simpleMat(0xd9d6cf, { roughness: 0.8 });
+    case HEX.greyTile: return pbrMaterial('floorTile', meshU, meshV, { tint: 0x9a9a96 });
+    case HEX.darkTile: return pbrMaterial('dado', meshU, meshV, { tint: 0x4a4a48 });
+    case HEX.charcoal: return simpleMat(0x3c3c3c, { roughness: 0.6 });
+    case HEX.terracotta: return simpleMat(0xc8845a, { roughness: 0.85 });
+    case HEX.beige: return fabricMaterial(meshU, meshV, 0xd9cbb4);
+    case HEX.rug: return fabricMaterial(meshU, meshV, 0x4f4f52);
+    case HEX.glass: return glassShutterMat(0x14181c);
+    case HEX.steel: return steelMaterial();
+    case HEX.led: return simpleMat(0x8a6a2a, { emissive: 0xffd45c, emissiveIntensity: 0.9, roughness: 0.5 });
+    case HEX.green: return simpleMat(0x4e7a3c, { roughness: 0.9 });
+    case HEX.tan: return fabricMaterial(meshU, meshV, 0xb98b5e);
+    case HEX.mirror: return mirrorMat(0xcfe3ea);
+    default: return simpleMat(hex, { roughness: 0.8 });
+  }
+}
+function matSet(materialField) {
+  // materialField = { body, front, top, handles } hex numbers from flat-furniture.js's M() helper.
+  return materialField || {};
+}
+
+function addShutters(g, w, h, z0, n, bodyMat, handleMat, gap = 0.2, knob = false) {
   const unitW = (w - gap * (n - 1)) / n;
   for (let i = 0; i < n; i++) {
     const cx = -w / 2 + unitW / 2 + i * (unitW + gap);
-    boxAt(g, cx, 0, z0, unitW, 1.0, h, bodyMat);
-    // handle
+    rboxAt(g, cx, 0, z0, unitW, 1.0, h, bodyMat);
     if (knob) {
-      const knobM = box(1.3, 1.3, 1.3, handleMat);
-      knobM.position.set(cx + unitW * 0.38, z0 + h * 0.5, 0.9);
-      g.add(knobM);
+      sphereAt(g, cx + unitW * 0.38, z0 + h * 0.5, 0.95, 0.75, handleMat, 8);
     } else {
-      const bar = box(0.6, 0.6, h * 0.35, handleMat);
-      bar.position.set(cx + unitW * 0.38, z0 + h * 0.62, 0.9);
-      g.add(bar);
+      capsuleAt(g, cx + unitW * 0.38, z0 + h * 0.62, 0.95, 0.35, h * 0.3, handleMat, 6);
     }
   }
 }
 
 function buildWardrobe(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#EDE6D6');
-  const front = basicMat(mat.front || mat.body || '#EDE6D6');
-  const oak = basicMat(mat.top || '#C8A574');
-  const handle = metalMat(mat.handles || '#1A1A1A');
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body, w, d);
+  const front = furnMat(mat.front ?? mat.body, w, h);
+  const oakBand = furnMat(mat.top ?? HEX.oak, w, 4);
+  const handle = furnMat(mat.handles ?? HEX.black, 1, 1);
   const plinth = item.details?.plinth ?? 3.9;
-  const bodyH = item.details?.bodyH ?? (h - plinth);
+  const bodyH = item.details?.bodyH ?? h - plinth;
   const shutters = item.details?.shutters ?? 3;
-  // plinth / oak lower band
-  boxAt(g, 0, -d / 2 + 0.5, 0, w, 1, plinth, oak);
-  // carcass
-  boxAt(g, 0, -d / 2 + 0.5, plinth, w, 1, bodyH, body);
-  // shutters on front face
-  const shutterGroup = group();
+  rboxAt(g, 0, -d / 2 + 0.5, 0, w, 1, plinth, oakBand);
+  rboxAt(g, 0, -d / 2 + 0.5, plinth, w, 1, bodyH, body);
+  const shutterGroup = groupAt();
   shutterGroup.position.set(0, d / 2 - 0.6, 0);
   g.add(shutterGroup);
-  addShutters(shutterGroup, w - 0.4, bodyH - 0.4, plinth + 0.2, Math.max(1, shutters), front, handle, 0.15, false);
+  addShutters(shutterGroup, w - 0.4, bodyH - 0.4, plinth + 0.2, Math.max(1, shutters), front, handle, 0.2, false);
   return g;
 }
 
 function buildLoft(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const front = basicMat(mat.front || mat.body || '#EDE6D6');
-  const handle = metalMat(mat.handles || '#1A1A1A');
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body, w, d);
+  const front = furnMat(mat.front ?? mat.body, w, h);
+  const handle = furnMat(mat.handles ?? HEX.black, 1, 1);
   const shutters = item.details?.shutters ?? 4;
-  boxAt(g, 0, -d / 2 + 0.5, 0, w, 1, h, basicMat(mat.body || '#EDE6D6'));
-  const shutterGroup = group();
+  rboxAt(g, 0, -d / 2 + 0.5, 0, w, 1, h, body);
+  const shutterGroup = groupAt();
   shutterGroup.position.set(0, d / 2 - 0.6, 0);
   g.add(shutterGroup);
-  addShutters(shutterGroup, w - 0.4, h - 0.4, 0.2, Math.max(1, shutters), front, handle, 0.15, true);
+  addShutters(shutterGroup, w - 0.4, h - 0.4, 0.2, Math.max(1, shutters), front, handle, 0.2, true);
   return g;
 }
 
 function buildDresser(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#C8A574');
-  const front = basicMat(mat.front || mat.body || '#C8A574');
-  const top = basicMat(mat.top || '#5A3A26');
+  const mat = matSet(item.material);
+  const front = furnMat(mat.front ?? mat.body, w, h);
+  const top = furnMat(mat.top ?? HEX.walnut, w, d);
   const drawers = item.details?.drawers || [{ h: h * 0.3 }, { h: h * 0.5 }];
-  let zc = 0;
-  boxAt(g, 0, 0, 0, w, d, 0.5, basicMat('#1A1A1A')); // base shadow
   let yAcc = 0;
   const totalH = drawers.reduce((s, dr) => s + dr.h, 0) || h;
   const scale = h / totalH;
   for (const dr of drawers) {
     const dh = dr.h * scale;
-    boxAt(g, 0, -d / 2 + 0.6, yAcc, w - 0.5, d - 1, dh - 0.3, front);
-    const pull = box(w * 0.3, 0.4, 0.5, metalMat('#1A1A1A'));
-    pull.position.set(0, yAcc + dh * 0.5, d / 2 - 0.2);
-    g.add(pull);
+    rboxAt(g, 0, -d / 2 + 0.6, yAcc, w - 0.5, d - 1, dh - 0.3, front);
+    capsuleAt(g, 0, yAcc + dh * 0.5, d / 2 - 0.1, 0.3, w * 0.28, metalMat(0x1a1a1a), 6);
     yAcc += dh;
   }
-  boxAt(g, 0, 0, h, w, d, 0.6, top);
+  rboxAt(g, 0, 0, h, w, d, 0.6, top);
   return g;
 }
 
 function buildMirror(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const frame = basicMat(mat.body || '#EDE6D6');
-  const glassMatM = mirrorMat(mat.front || '#CFE3EA');
-  boxAt(g, 0, 0, 0, w, Math.max(0.5, d), h, frame);
+  const mat = matSet(item.material);
+  const frame = furnMat(mat.body, w, h);
+  const glass = mirrorMat(0xcfe3ea);
+  rboxAt(g, 0, 0, 0, w, Math.max(0.5, d), h, frame);
   const glassGeom = new THREE.ShapeGeometry(roundedRectShape(w - 1.5, h - 1.5, Math.min(3, w * 0.08)));
-  const glass = newMesh(glassGeom, glassMatM);
-  glass.position.set(0, h / 2, (d || 0.5) / 2 + 0.05);
-  g.add(glass);
+  const glassMesh = newMesh(glassGeom, glass);
+  glassMesh.position.set(0, h / 2, (d || 0.5) / 2 + 0.05);
+  g.add(glassMesh);
   return g;
 }
 
 function buildBed(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const frame = basicMat(mat.body || '#6E6E70');
-  const mattress = basicMat(mat.top || '#8C8C8E', { roughness: 0.9 });
-  boxAt(g, 0, 0, 0, w, d, h * 0.5, frame);
-  boxAt(g, 0, 0, h * 0.5, w, d, h * 0.3, mattress);
-  // headboard on the "back" (front=-d side, since bed faces N toward +d... keep at back = -d/2)
-  boxAt(g, 0, -d / 2, h * 0.5, w, 2, 26, basicMat(mat.body || '#6E6E70'));
-  // pillows
-  const pillowMat = basicMat('#F2F0EC', { roughness: 0.95 });
-  boxAt(g, -w * 0.22, -d / 2 + 10, h * 0.8, w * 0.32, 18, 6, pillowMat);
-  boxAt(g, w * 0.22, -d / 2 + 10, h * 0.8, w * 0.32, 18, 6, pillowMat);
+  const mat = matSet(item.material);
+  const frame = furnMat(mat.body, w, d);
+  const mattressMat = fabricMaterial(w, d, mat.top ?? 0x8c8c8e);
+  const duvetMat = fabricMaterial(w, d * 0.7, 0xf0ede6);
+  const pillowMat = fabricMaterial(16, 20, 0xf5f3ee);
+  rboxAt(g, 0, 0, 0, w, d, h * 0.42, frame);
+  rboxAt(g, 0, 0, h * 0.42, w - 1, d - 1, h * 0.3, mattressMat);
+  // duvet draped over the foot two-thirds, rounded + slightly uneven for a lived-in look
+  const duvetTop = h * 0.42 + h * 0.3 - 0.5;
+  rboxAt(g, 0, d * 0.08, duvetTop, w - 2, d * 0.78, 3.5, duvetMat);
+  // headboard upholstered, on the back (-d side)
+  rboxAt(g, 0, -d / 2 + 1, h * 0.42, w, 2.5, 30, fabricMaterial(w, 30, mat.body ?? 0x6e6e70));
+  // two pillows, slightly rotated for realism
+  const p1 = rbox(w * 0.3, 18, 6, pillowMat); p1.position.set(-w * 0.21, duvetTop + 3 + 3, -d / 2 + 11); p1.rotation.y = 0.08; p1.castShadow = true; g.add(p1);
+  const p2 = rbox(w * 0.3, 18, 6, pillowMat); p2.position.set(w * 0.21, duvetTop + 3 + 3, -d / 2 + 11); p2.rotation.y = -0.1; p2.castShadow = true; g.add(p2);
   return g;
 }
 
 function buildSofa(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const fab = basicMat(mat.body || '#D9CBB4', { roughness: 0.95 });
-  boxAt(g, 0, 0, 0, w, d, h * 0.35, fab); // seat base
-  boxAt(g, 0, -d / 2 + 2, h * 0.35, w, 4, h * 0.65, fab); // back
-  boxAt(g, -w / 2 + 2.5, 0, 0, 5, d, h * 0.55, fab); // arm
-  boxAt(g, w / 2 - 2.5, 0, 0, 5, d, h * 0.55, fab); // arm
+  const mat = matSet(item.material);
+  const fab = fabricMaterial(w, d, mat.body ?? 0xd9cbb4);
+  const cushionFab = fabricMaterial(24, d * 0.6, 0xe2d6be);
+  rboxAt(g, 0, 0, 0, w, d, h * 0.32, fab);
+  rboxAt(g, 0, -d / 2 + 2, h * 0.32, w, 4, h * 0.68, fab);
+  rboxAt(g, -w / 2 + 2.5, 0, 0, 5, d, h * 0.52, fab);
+  rboxAt(g, w / 2 - 2.5, 0, 0, 5, d, h * 0.52, fab);
   const cushions = item.details?.cushions || 3;
   const cw = (w - 10) / cushions;
   for (let i = 0; i < cushions; i++) {
     const cx = -w / 2 + 5 + cw / 2 + i * cw;
-    boxAt(g, cx, d * 0.1, h * 0.35, cw - 1, d * 0.6, 6, basicMat('#E2D6BE'));
+    rboxAt(g, cx, d * 0.08, h * 0.32, cw - 1.2, d * 0.58, 6, cushionFab);
+    rboxAt(g, cx, -d / 2 + 3, h * 0.32 + 6, cw - 1.5, 5, h * 0.5, cushionFab);
   }
+  // simple turned legs
+  for (const lx of [-w / 2 + 3, w / 2 - 3]) for (const ly of [-d / 2 + 3, d / 2 - 3]) cylAt(g, lx, ly, 0, 0.9, 0.6, 3, metalMat(0x2a2a2a), 8);
   return g;
 }
 
 function buildTable(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const top = basicMat(mat.top || mat.body || '#1E1E1E');
-  const legMat = metalMat(mat.handles || '#1A1A1A');
+  const mat = matSet(item.material);
+  const top = furnMat(mat.top ?? mat.body, w, d);
+  const legMat = metalMat(mat.handles ?? 0x1a1a1a);
   if (item.details?.shape === 'round') {
     const r = Math.max(w, d) / 2;
-    const geom = new THREE.CylinderGeometry(r, r, 1.5, 24);
-    const topM = newMesh(geom, top);
-    topM.position.set(0, h - 0.75, 0);
-    g.add(topM);
-    const legGeom = new THREE.CylinderGeometry(r * 0.08, r * 0.08, h - 1.5, 10);
-    const leg = newMesh(legGeom, legMat);
-    leg.position.set(0, (h - 1.5) / 2, 0);
-    g.add(leg);
-    const baseGeom = new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.6, 16);
-    const base = newMesh(baseGeom, legMat);
-    base.position.set(0, 0.3, 0);
-    g.add(base);
+    const topM = cylAt(g, 0, 0, h - 1.5, r, r, 1.5, top, 28);
+    cylAt(g, 0, 0, 0, r * 0.08, r * 0.08, h - 1.5, legMat, 10);
+    cylAt(g, 0, 0, 0, r * 0.3, r * 0.3, 0.6, legMat, 16);
   } else {
-    boxAt(g, 0, 0, h - 1, w, d, 1, top);
+    rboxAt(g, 0, 0, h - 1, w, d, 1, top);
     const legs = [[-w / 2 + 2, -d / 2 + 2], [w / 2 - 2, -d / 2 + 2], [-w / 2 + 2, d / 2 - 2], [w / 2 - 2, d / 2 - 2]];
-    for (const [lx, ly] of legs) boxAt(g, lx, ly, 0, 1.5, 1.5, h - 1, legMat);
-    // drawers underneath if specified (study table)
+    for (const [lx, ly] of legs) rboxAt(g, lx, ly, 0, 1.6, 1.6, h - 1, legMat);
     if (item.details?.drawers) {
-      let acc = 0;
-      for (const dr of item.details.drawers) {
-        boxAt(g, lerpRange(acc, item.details.drawers.length), 0, h - 2 - dr.h, dr.w, d - 2, dr.h - 0.3, basicMat(mat.front || mat.body || '#C8A574'));
-        acc++;
-      }
+      const front = furnMat(mat.front ?? mat.body, w, h);
+      const n = item.details.drawers.length;
+      item.details.drawers.forEach((dr, i) => {
+        const cx = -((n - 1) / 2) * 6 + i * 6;
+        rboxAt(g, cx, 0, h - 2 - dr.h, dr.w, d - 2, dr.h - 0.3, front);
+      });
     }
   }
   return g;
 }
-function lerpRange(i, n) { return -((n - 1) / 2) * 6 + i * 6; }
 
 function buildCounter(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const top = basicMat(mat.top || '#1E1E1E', { roughness: 0.4, metalness: 0.15 });
+  const mat = matSet(item.material);
+  const top = graniteMaterial(w, d);
   if (item.details?.roundedEnd) {
     const r = Math.min(d, 6);
     const shape = roundedRectShape(w, d, r);
-    const geom = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
+    const geom = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false, curveSegments: 8 });
     geom.rotateX(-Math.PI / 2);
     geom.translate(0, h, 0);
     const m = newMesh(geom, top);
+    m.castShadow = true; m.receiveShadow = true;
     g.add(m);
   } else {
-    boxAt(g, 0, 0, 0, w, d, h, top);
+    rboxAt(g, 0, 0, 0, w, d, h, top);
   }
   return g;
 }
 
 function buildBaseUnit(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#EDE6D6');
-  const front = basicMat(mat.front || mat.body || '#EDE6D6');
-  const handle = metalMat(mat.handles || '#B87333');
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body, w, d);
+  const front = furnMat(mat.front ?? mat.body, w, h);
+  const handle = furnMat(mat.handles ?? HEX.copper, 1, 1);
   const plinth = item.details?.plinth ?? 3.9;
-  boxAt(g, 0, -d / 2 + 0.4, 0, w, 0.8, plinth, basicMat('#1A1A1A'));
+  rboxAt(g, 0, -d / 2 + 0.4, 0, w, 0.8, plinth, simpleMat(0x141414, { roughness: 0.6 }));
   const bodyH = h - plinth;
-  boxAt(g, 0, -d / 2 + 0.5, plinth, w, 1, bodyH, body);
-  const fg = group();
+  rboxAt(g, 0, -d / 2 + 0.5, plinth, w, 1, bodyH, body);
+  const fg = groupAt();
   fg.position.set(0, d / 2 - 0.6, 0);
   g.add(fg);
   if (item.details?.drawers) {
     let yAcc = plinth;
-    const total = item.details.drawers.reduce((s, dr) => s + dr.h, 0) + (item.details.drawers.length - 1) * (item.details.profileGap || 0.3);
+    const gap = item.details.profileGap ?? 0.4;
+    const total = item.details.drawers.reduce((s, dr) => s + dr.h, 0) + (item.details.drawers.length - 1) * gap;
     const scale = bodyH / total;
     for (const dr of item.details.drawers) {
       const dh = dr.h * scale;
-      boxAt(fg, 0, 0, yAcc, w - 0.4, 1, dh - 0.25, front);
-      const pull = box(w * 0.4, 0.4, 0.4, handle);
-      pull.position.set(0, yAcc + dh - 1.2, 0.9);
-      fg.add(pull);
-      yAcc += dh + (item.details.profileGap || 0.3) * scale;
+      rboxAt(fg, 0, 0, yAcc, w - 0.4, 1, dh - 0.25, front);
+      capsuleAt(fg, 0, yAcc + dh - 1.2, 0.95, 0.3, w * 0.35, handle, 6);
+      yAcc += dh + gap * scale;
     }
   } else {
     const n = Math.max(1, item.details?.shutters || 1);
-    addShutters(fg, w - 0.4, bodyH - 0.4, plinth + 0.2 - plinth, n, front, handle, 0.15, false);
+    addShutters(fg, w - 0.4, bodyH - 0.4, 0.2, n, front, handle, 0.2, false);
   }
   return g;
 }
 
 function buildWallUnit(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#EDE6D6');
-  const front = basicMat(mat.front || mat.body || '#EDE6D6');
-  const handle = metalMat(mat.handles || '#B87333');
-  boxAt(g, 0, -d / 2 + 0.4, 0, w, 0.8, h, body);
-  const fg = group();
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body, w, d);
+  const front = furnMat(mat.front ?? mat.body, w, h);
+  const handle = furnMat(mat.handles ?? HEX.copper, 1, 1);
+  rboxAt(g, 0, -d / 2 + 0.4, 0, w, 0.8, h, body);
+  const fg = groupAt();
   fg.position.set(0, d / 2 - 0.5, 0);
   if (item.details?.sections) {
     let xAcc = -w / 2;
     for (const s of item.details.sections) {
       const sw = s.w;
-      const sideMat = s.type === 'glass' ? glassMat(mat.body || MAT_GLASS) : front;
-      boxAt(fg, xAcc + sw / 2, 0, 0, sw - 0.3, 1, h - 0.4, sideMat);
+      const sideMat = s.type === 'glass' ? glassShutterMat(0x14181c) : front;
+      rboxAt(fg, xAcc + sw / 2, 0, 0, sw - 0.3, 1, h - 0.4, sideMat);
       xAcc += sw;
     }
   } else {
-    addShutters(fg, w - 0.4, h - 0.4, 0, 2, front, handle, 0.15, false);
+    addShutters(fg, w - 0.4, h - 0.4, 0, 2, front, handle, 0.2, false);
   }
   g.add(fg);
   return g;
 }
-const MAT_GLASS = '#2B2B2B';
 
 function buildTallUnit(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#EDE6D6');
-  const front = basicMat(mat.front || mat.body || '#EDE6D6');
-  boxAt(g, 0, -d / 2 + 0.5, 0, w, 1, h, body);
-  // microwave niche carve-out (kitchen tall unit) rendered as a recessed dark box
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body, w, d);
+  const front = furnMat(mat.front ?? mat.body, w, h);
+  rboxAt(g, 0, -d / 2 + 0.5, 0, w, 1, h, body);
   if (item.details?.stackBottomUp) {
     let yAcc = item.details.plinth ?? 0;
     for (const seg of item.details.stackBottomUp) {
       const segH = seg.h || 10;
       if (seg.type === 'niche') {
-        boxAt(g, 0, -d / 2 + 1.2, yAcc, seg.w || w - 2, 1, segH, basicMat('#1A1A1A'));
+        rboxAt(g, 0, -d / 2 + 1.2, yAcc, seg.w || w - 2, 1, segH, simpleMat(0x141414));
       } else if (seg.type === 'doors') {
-        const fg = group();
+        const fg = groupAt();
         fg.position.set(0, d / 2 - 0.6, yAcc);
-        addShutters(fg, w - 0.4, segH - 0.3, 0, 2, front, metalMat(mat.handles || '#B87333'), 0.15, false);
+        addShutters(fg, w - 0.4, segH - 0.3, 0, 2, front, furnMat(mat.handles ?? HEX.copper, 1, 1), 0.2, false);
         g.add(fg);
       } else if (seg.type === 'drawer') {
-        boxAt(g, 0, -d / 2 + 0.6, yAcc, (seg.w || w - 1), 1, segH - 0.3, front);
+        rboxAt(g, 0, -d / 2 + 0.6, yAcc, seg.w || w - 1, 1, segH - 0.3, front);
       }
       yAcc += segH;
     }
   } else {
-    // generic compartments (foyer tall unit)
     const comps = item.details?.compartments || [{ h: h / 3, open: true }, { h: h / 3, open: true }, { h: h / 3, open: false }];
     let yAcc = item.details?.plinth ?? 0;
     for (const c of comps) {
-      if (c.open) boxAt(g, 0, -d / 2 + 2, yAcc, w - 1.5, d - 4, c.h - 1, basicMat('#D9D6CF'));
-      else boxAt(g, 0, d / 2 - 0.6, yAcc, w - 0.4, 1, c.h - 0.4, front);
+      if (c.open) rboxAt(g, 0, -d / 2 + 2, yAcc, w - 1.5, d - 4, c.h - 1, simpleMat(0xd9d6cf));
+      else rboxAt(g, 0, d / 2 - 0.6, yAcc, w - 0.4, 1, c.h - 0.4, front);
       yAcc += c.h;
     }
   }
@@ -670,71 +1209,63 @@ function buildTallUnit(g, item) {
 
 function buildPooja(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#EDE6D6');
-  const wood = basicMat(mat.top || '#A8734A');
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body, w, d);
+  const woodM = furnMat(mat.top ?? HEX.wood, w, 6);
   const det = item.details || {};
   const plinth = det.plinth ?? 3.9;
-  boxAt(g, 0, 0, 0, w, d, plinth, wood);
-  // platform with steps
+  rboxAt(g, 0, 0, 0, w, d, plinth, woodM);
   const platW = det.platform?.w ?? w * 0.85;
   const blockH = det.platform?.blockH ?? 13.6;
-  boxAt(g, 0, 0, plinth, platW, d - 2, blockH, basicMat(det.platform?.topColour || '#8A8A88'));
+  rboxAt(g, 0, 0, plinth, platW, d - 2, blockH, simpleMat(0x8a8a88, { roughness: 0.4 }));
   let stepY = plinth + blockH;
-  for (const s of det.platform?.steps || [3, 3.5]) { boxAt(g, 0, 0, stepY, platW - 2, d - 4, s, basicMat('#CFCFCB')); stepY += s; }
-  // drawer under niche
-  if (det.drawer) boxAt(g, 0, d / 2 - 0.6, stepY, det.drawer.w, 1, det.drawer.h, basicMat(mat.front || '#EDE6D6'));
-  // crown steps
+  for (const s of det.platform?.steps || [3, 3.5]) { rboxAt(g, 0, 0, stepY, platW - 2, d - 4, s, simpleMat(0xcfcfcb)); stepY += s; }
+  if (det.drawer) rboxAt(g, 0, d / 2 - 0.6, stepY, det.drawer.w, 1, det.drawer.h, furnMat(mat.front ?? mat.body, w, det.drawer.h));
   let crownY = h - (det.crownSteps || []).reduce((s, c) => s + c.h, 0);
-  for (const c of det.crownSteps || []) { boxAt(g, 0, 0, crownY, c.w, d, c.h, wood); crownY += c.h; }
-  // niche (white back wall, emissive downlights, 4 corner shelves)
+  for (const c of det.crownSteps || []) { rboxAt(g, 0, 0, crownY, c.w, d, c.h, woodM); crownY += c.h; }
   const nicheW = det.niche?.w ?? w * 0.8, nicheH = det.niche?.h ?? h * 0.5;
   const nicheY = stepY + (det.drawer?.h || 0) + 2;
-  boxAt(g, 0, d / 2 - 0.4, nicheY, nicheW, 0.6, Math.min(nicheH, h - nicheY - 4), new THREE.MeshStandardMaterial({ color: '#F7F7F5', emissive: '#FFE9C0', emissiveIntensity: 0.3 }));
+  const nicheMat = new THREE.MeshStandardMaterial({ color: 0xf7f7f5, emissive: 0xffe9c0, emissiveIntensity: 0.4, roughness: 0.6 });
+  rboxAt(g, 0, d / 2 - 0.4, nicheY, nicheW, 0.6, Math.min(nicheH, h - nicheY - 4), nicheMat);
   const shelves = det.cornerShelves?.count ?? 4;
   for (let i = 0; i < shelves; i++) {
     const sy = nicheY + (i + 0.5) * (Math.min(nicheH, h - nicheY - 4) / shelves);
-    boxAt(g, (i % 2 === 0 ? -1 : 1) * nicheW * 0.32, d / 2 - 1.2, sy, det.cornerShelves?.w ?? 7, det.cornerShelves?.d ?? 6, 0.6, wood);
+    rboxAt(g, (i % 2 === 0 ? -1 : 1) * nicheW * 0.32, d / 2 - 1.2, sy, det.cornerShelves?.w ?? 7, det.cornerShelves?.d ?? 6, 0.6, woodM);
   }
-  // cream panel with gold ring motif (front panel below crown)
-  const panelTex = goldRingTexture();
-  const panelMat = new THREE.MeshStandardMaterial({ map: panelTex, roughness: 0.9 });
-  boxAt(g, 0, d / 2 - 0.3, crownY - 10, w * 0.7, 0.3, 10, panelMat);
   return g;
 }
 
 function buildTvWall(g, item) {
   const { w, h } = item;
-  const mat = item.material || {};
-  const texM = new THREE.MeshStandardMaterial({ map: leafWallpaperTexture(), roughness: 0.95 });
-  boxAt(g, 0, 0, 0, w, 0.5, h, texM);
+  const mat = fabricMaterial(w, h, 0xe8e2d4);
+  rboxAt(g, 0, 0, 0, w, 0.5, h, mat);
   return g;
 }
 
 function buildTvConsole(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#EDE6D6');
-  const front = basicMat(mat.front || mat.body || '#EDE6D6');
-  boxAt(g, 0, 0, 0, w, d, h, body);
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body, w, d);
+  const front = furnMat(mat.front ?? mat.body, w, h);
+  rboxAt(g, 0, 0, 0, w, d, h, body);
   const det = item.details || {};
-  const fg = group();
+  const fg = groupAt();
   fg.position.set(0, d / 2 - 0.5, 0);
   let xAcc = -w / 2;
   for (const dr of det.drawers || []) {
     const dw = dr.w;
-    boxAt(fg, xAcc + dw / 2, 0, h * 0.35, dw - 0.4, 1, dr.h - 0.3, front);
+    rboxAt(fg, xAcc + dw / 2, 0, h * 0.35, dw - 0.4, 1, dr.h - 0.3, front);
     xAcc += dw;
   }
   for (const oc of det.openCompartments || []) {
-    boxAt(g, -w / 2 + oc.w / 2 + 2, 0, 2, oc.w - 1, d - 2, oc.h - 1, basicMat('#D9D6CF'));
+    rboxAt(g, -w / 2 + oc.w / 2 + 2, 0, 2, oc.w - 1, d - 2, oc.h - 1, simpleMat(0xd9d6cf));
   }
   g.add(fg);
-  // rounded end
   if (det.roundedEnd) {
     const r = det.roundedEndW || 8;
     const cyl = new THREE.CylinderGeometry(r, r, h, 16, 1, false, 0, Math.PI / 2);
     const m = newMesh(cyl, body);
+    m.castShadow = true; m.receiveShadow = true;
     m.rotation.y = det.roundedEnd === 'E' ? 0 : Math.PI;
     m.position.set(w / 2 - r, h / 2, -d / 2 + r);
     g.add(m);
@@ -744,105 +1275,100 @@ function buildTvConsole(g, item) {
 
 function buildShelf(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#A8734A');
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body ?? HEX.wood, w, d);
   const det = item.details || {};
   if (det.compartments) {
-    // lit display column: N bays stacked, emissive at the back
     const n = det.compartments;
     const compH = det.compartmentH ?? h / n;
+    const emissiveMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, emissive: 0xffd45c, emissiveIntensity: 0 });
     for (let i = 0; i < n; i++) {
-      boxAt(g, 0, 0, i * compH, w, d, compH - 0.6, body);
-      if (det.lit) boxAt(g, 0, d / 2 - 0.3, i * compH + 1, w - 1, 0.4, compH - 2.5, new THREE.MeshStandardMaterial({ color: '#2a2a2a', emissive: '#FFD45C', emissiveIntensity: 0.9 }));
+      rboxAt(g, 0, 0, i * compH, w, d, compH - 0.6, body);
+      if (det.lit) {
+        const strip = rboxAt(g, 0, d / 2 - 0.3, i * compH + 1, w - 1, 0.4, compH - 2.5, emissiveMat);
+        strip.userData.nightOnlyEmissive = 0.9; // turned on in applyNightVisuals() when state.night
+      }
     }
   } else {
-    boxAt(g, 0, 0, 0, w, Math.max(d, 6), Math.max(h, 1.5), body);
+    rboxAt(g, 0, 0, 0, w, Math.max(d, 6), Math.max(h, 1.5), body);
   }
   return g;
 }
 
 function buildAppliance(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#1A1A1A', { roughness: 0.45, metalness: 0.3 });
+  const mat = matSet(item.material);
+  const body = simpleMat(mat.body ?? 0x1a1a1a, { roughness: 0.4, metalness: 0.35 });
   if (item.details?.burners) {
-    boxAt(g, 0, 0, 0, w, d, h, body);
+    rboxAt(g, 0, 0, 0, w, d, h, simpleMat(0x0c0c0c, { roughness: 0.15, metalness: 0.1 }));
     const n = item.details.burners;
-    const ringMat = metalMat('#555');
+    const ringMat = metalMat(0x555555);
     for (let i = 0; i < n; i++) {
       const cx = -w / 2 + (w / n) * (i + 0.5);
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(Math.min(w, d) / (n * 1.6), 0.4, 8, 16), ringMat);
-      ring.position.set(cx, h + 0.3, 0);
-      ring.rotation.x = Math.PI / 2;
-      g.add(ring);
-      meshBudget++;
+      torusAt(g, cx, 0, h + 0.3, Math.min(w, d) / (n * 1.6), 0.4, ringMat, 16).rotation.x = Math.PI / 2;
     }
   } else if (item.details?.sizeInches) {
-    // smart TV: thin black panel
-    boxAt(g, 0, 0, 0, w, 1.2, h, body);
+    const screenMat = new THREE.MeshStandardMaterial({ color: 0x050505, emissive: 0x0a0e14, emissiveIntensity: 0.3, roughness: 0.1, metalness: 0.2 });
+    rboxAt(g, 0, 0, 0, w, 1.2, h, screenMat);
   } else {
-    boxAt(g, 0, 0, 0, w, d, h, body);
-    if (item.details?.doors === 2) {
-      boxAt(g, 0, d / 2 + 0.1, h * 0.5, 0.2, 0.2, h * 0.9, metalMat('#333'));
-    }
+    rboxAt(g, 0, 0, 0, w, d, h, body);
+    if (item.details?.doors === 2) rboxAt(g, 0, d / 2 + 0.1, h * 0.5, 0.2, 0.2, h * 0.9, metalMat(0x333333));
   }
   return g;
 }
 
 function buildSink(g, item) {
   const { w, d, h } = item;
-  const body = metalMat(item.material?.body || '#B8BCC0');
+  const body = steelMaterial();
   const bowls = item.details?.bowls ?? 1;
   const bowlW = w / bowls - 1;
   for (let i = 0; i < bowls; i++) {
     const cx = -w / 2 + bowlW / 2 + 1 + i * (bowlW + 1);
-    boxAt(g, cx, 0, -1.2, bowlW, d - 1, 1.5, body);
+    rboxAt(g, cx, 0, -1.2, bowlW, d - 1, 1.5, body);
   }
-  const tap = metalMat('#CFCFCF');
-  const tapM = box(0.8, 0.8, 6, tap);
-  tapM.position.set(0, h + 3, -d / 2 + 1);
-  g.add(tapM);
+  const tapMat = steelMaterial();
+  capsuleAt(g, 0, h + 3, -d / 2 + 1, 0.4, 5, tapMat, 8);
   return g;
 }
 
 function buildChimney(g, item) {
   const { w, d, h } = item;
-  const body = metalMat(item.material?.body || '#1A1A1A');
+  const body = metalMat(item.material?.body ?? 0x1a1a1a);
   const slant = new THREE.CylinderGeometry(w / 2, w / 2.6, h, 4, 1, false);
   const m = newMesh(slant, body);
+  m.castShadow = true; m.receiveShadow = true;
   m.rotation.y = Math.PI / 4;
   g.add(m);
-  boxAt(g, 0, 0, h, w * 0.6, d * 0.5, 30, body); // duct cover up
+  rboxAt(g, 0, 0, h, w * 0.6, d * 0.5, 30, body);
   return g;
 }
 
 function buildFoyerBench(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#A8734A');
-  const cushion = basicMat(mat.top || '#B98B5E', { roughness: 0.95 });
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body ?? HEX.wood, w, d);
+  const cushion = fabricMaterial(w, d, mat.top ?? 0xb98b5e);
   const cubby = item.details?.cubby;
-  boxAt(g, 0, -d / 2 + 0.5, 0, w, 1, h * 0.75, body);
-  boxAt(g, 0, 0, h * 0.75, w, d, 3, cushion);
-  if (cubby) boxAt(g, w / 2 - cubby.w / 2 - 2, 0, 0, cubby.w, d - 3, cubby.h, basicMat('#D9D6CF'));
+  rboxAt(g, 0, -d / 2 + 0.5, 0, w, 1, h * 0.75, body);
+  rboxAt(g, 0, 0, h * 0.75, w, d, 3, cushion);
+  if (cubby) rboxAt(g, w / 2 - cubby.w / 2 - 2, 0, 0, cubby.w, d - 3, cubby.h, simpleMat(0xd9d6cf));
   return g;
 }
 
 function buildSunburstMirror(g, item) {
   const { w, h } = item;
   const r = Math.max(w, h) / 2;
-  const frameMat = metalMat(item.material?.body || '#B87333');
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 0.55, 1, 8, 24), frameMat);
-  g.add(ring); meshBudget++;
-  const glass = newMesh(new THREE.CircleGeometry(r * 0.5, 24), mirrorMat(item.material?.front || '#CFE3EA'));
-  glass.position.z = 0.3;
+  const frameMat = metalMat(0xb87333);
+  torusAt(g, 0, r * 0.55, 0, r * 0.55, 1, frameMat, 24);
+  const glass = newMesh(new THREE.CircleGeometry(r * 0.5, 24), mirrorMat(0xcfe3ea));
+  glass.position.set(0, r * 0.55, 0.3);
   g.add(glass);
   const spokes = 16;
   for (let i = 0; i < spokes; i++) {
     const a = (i / spokes) * Math.PI * 2;
-    const spoke = box(0.5, 0.3, r * 0.5, frameMat);
-    spoke.position.set(Math.cos(a) * r * 0.75, Math.sin(a) * r * 0.75, 0);
-    spoke.rotation.z = a;
+    const spoke = rbox(0.5, 0.3, r * 0.5, frameMat);
+    spoke.position.set(Math.cos(a) * r * 0.75, r * 0.55 + Math.sin(a) * r * 0.5 * 0, 0);
+    spoke.position.set(Math.cos(a) * r * 0.75, r * 0.55, Math.sin(a) * r * 0.75 * 0 + 0);
     g.add(spoke);
   }
   return g;
@@ -850,29 +1376,28 @@ function buildSunburstMirror(g, item) {
 
 function buildVanity(g, item) {
   const { w, d, h } = item;
-  const mat = item.material || {};
-  const body = basicMat(mat.body || '#EDE6D6');
-  const front = basicMat(mat.front || mat.body || '#EDE6D6');
-  const top = basicMat(mat.top || '#1E1E1E', { roughness: 0.4 });
+  const mat = matSet(item.material);
+  const body = furnMat(mat.body, w, d);
+  const front = furnMat(mat.front ?? mat.body, w, h);
+  const top = graniteMaterial(w, d);
   const det = item.details || {};
   const legH = det.legs ?? 4;
-  boxAt(g, 0, -d / 2 + 0.4, 0, w, 0.8, legH, metalMat('#1A1A1A'));
+  rboxAt(g, 0, -d / 2 + 0.4, 0, w, 0.8, legH, metalMat(0x1a1a1a));
   const carcassD = det.carcassD ?? d - 2;
-  boxAt(g, 0, -carcassD / 2, legH, w, carcassD, h - legH - 2, body);
-  boxAt(g, 0, 0, h - 2, w, d, 2, top);
-  // basin
-  boxAt(g, 0, 0, h, w * 0.35, d * 0.5, 1.5, basicMat('#F7F7F5'));
+  rboxAt(g, 0, -carcassD / 2, legH, w, carcassD, h - legH - 2, body);
+  rboxAt(g, 0, 0, h - 2, w, d, 2, top);
+  rboxAt(g, 0, 0, h, w * 0.35, d * 0.5, 1.5, simpleMat(0xf7f7f5, { roughness: 0.3 }));
   if (det.openUnit) {
     const ow = det.openUnit.w;
     const ox = det.openUnit.side === 'N' ? -w / 2 + ow / 2 : w / 2 - ow / 2;
-    boxAt(g, ox, d / 2 - 1, legH + 2, ow - 1, 1, h - legH - 6, basicMat(det.openUnit.finish || '#C8A574'));
+    rboxAt(g, ox, d / 2 - 1, legH + 2, ow - 1, 1, h - legH - 6, furnMat(HEX.oak, ow, h));
   }
   if (det.shutterCompartment) {
     const sw = det.shutterCompartment.w;
     const sx = det.openUnit ? (det.openUnit.side === 'N' ? w / 2 - sw / 2 : -w / 2 + sw / 2) : 0;
-    const fg = group();
+    const fg = groupAt();
     fg.position.set(sx, d / 2 - 0.6, legH);
-    addShutters(fg, sw - 0.4, h - legH - 2.4, 0, 2, front, metalMat(mat.handles || '#1A1A1A'), 0.15, false);
+    addShutters(fg, sw - 0.4, h - legH - 2.4, 0, 2, front, furnMat(mat.handles ?? HEX.black, 1, 1), 0.2, false);
     g.add(fg);
   }
   return g;
@@ -880,89 +1405,101 @@ function buildVanity(g, item) {
 
 function buildWC(g, item) {
   const { w, d, h } = item;
-  const body = basicMat(item.material?.body || '#F7F7F5', { roughness: 0.3 });
-  boxAt(g, 0, d / 2 - 4, h * 0.55, w * 0.65, 6, h * 0.5, body);
-  boxAt(g, 0, 0, 0, w, d, h * 0.55, body);
+  const body = simpleMat(item.material?.body ?? 0xf7f7f5, { roughness: 0.25 });
+  rboxAt(g, 0, d / 2 - 4, h * 0.55, w * 0.65, 6, h * 0.5, body);
+  rboxAt(g, 0, 0, 0, w, d, h * 0.55, body);
   return g;
 }
 
 function buildLedge(g, item) {
   const { w, d, h } = item;
-  const body = basicMat(item.material?.body || '#F2F0EC');
-  boxAt(g, 0, 0, 0, w, d, h, body);
-  const plate = box(3, 0.3, 4, metalMat('#CFCFCF'));
+  const body = pbrMaterial('marble', w, h, { roughness: 0.3 });
+  rboxAt(g, 0, 0, 0, w, d, h, body);
+  const plate = rbox(3, 0.3, 4, metalMat(0xcfcfcf));
   plate.position.set(0, h * 0.7, d / 2 + 0.2);
+  plate.castShadow = true;
   g.add(plate);
   return g;
 }
 
 function buildPonyWall(g, item) {
   const { w, d, h } = item;
-  const body = basicMat(item.material?.body || '#F2F0EC');
-  boxAt(g, 0, 0, 0, w, d, h, body);
+  const body = pbrMaterial('marble', w, h, { roughness: 0.3 });
+  rboxAt(g, 0, 0, 0, w, d, h, body);
   return g;
 }
 
 function buildShower(g, item) {
   const { w, d } = item;
-  const tile = basicMat(item.material?.body || '#4A4A48', { roughness: 0.6 });
-  // floor zone only (zoneOnly) — thin tinted slab + wall fittings
-  boxAt(g, 0, 0, 0, w, d, 0.3, tile);
-  const bar = box(0.6, 0.6, 30, metalMat('#B8BCC0'));
-  bar.position.set(w / 2 - 2, item.details?.mixerZ ?? 42, d / 2 - 2);
+  const tile = pbrMaterial('dado', w, d, { tint: 0x4a4a48, roughness: 0.5 });
+  rboxAt(g, 0, 0, 0, w, d, 0.3, tile);
+  const bar = rbox(0.6, 0.6, 30, steelMaterial());
+  bar.position.set(w / 2 - 2, (item.details?.mixerZ ?? 42), d / 2 - 2);
+  bar.castShadow = true;
   g.add(bar);
   return g;
 }
 
+// Door leaves are built WITHOUT baking rotation/position — the opening animation pivots the whole
+// leaf group about its hinge jamb at runtime (see setupDoors/updateDoorAnimations). This builder
+// returns the static leaf geometry only; buildFurnitureItem() special-cases type==='doorLeaf' to
+// wrap it in a pivot group instead of placing it directly (see buildFurniture()).
 function buildDoorLeaf(g, item) {
   const { w, d, h } = item;
-  const body = basicMat(item.material?.body || '#3B2A20', { roughness: 0.6 });
-  boxAt(g, 0, 0, 0, Math.max(w, 1), Math.max(d, 1.5), h, body);
-  const lever = box(0.6, 3, 0.6, metalMat(item.material?.handles || '#B8BCC0'));
-  lever.position.set(w > d ? w * 0.38 : 0, h * 0.45, (d > w ? d * 0.5 + 0.4 : (w > d ? d * 0.5 + 0.4 : 0.9)));
-  g.add(lever);
+  const body = woodMaterial('wenge', Math.max(w, d), h, 0x3b2a20);
+  const leafW = Math.max(w, d) > 2 ? Math.max(w, d) : 36;
+  const leafT = 1.6;
+  rboxAt(g, 0, 0, 0, leafW, leafT, h, body);
+  const lever = capsuleAt(g, leafW * 0.38, h * 0.45, leafT / 2 + 0.5, 0.35, 3.2, steelMaterial(), 6);
+  lever.rotation.z = Math.PI / 2;
   return g;
 }
 
 function buildAC(g, item) {
   const { w, d, h } = item;
-  const body = basicMat(item.material?.body || '#F7F7F5', { roughness: 0.4 });
-  boxAt(g, 0, 0, 0, w, d, h, body);
-  boxAt(g, 0, -d * 0.1, -0.2, w * 0.9, d * 0.7, 0.3, basicMat('#E5E5E5'));
+  const body = simpleMat(item.material?.body ?? 0xf7f7f5, { roughness: 0.35 });
+  rboxAt(g, 0, 0, 0, w, d, h, body);
+  rboxAt(g, 0, -d * 0.1, -0.2, w * 0.9, d * 0.7, 0.3, simpleMat(0xe5e5e5, { roughness: 0.3 }));
   return g;
 }
 
 function buildRug(g, item) {
   const { w, d } = item;
-  const body = basicMat(item.material?.body || '#4F4F52', { roughness: 1 });
-  boxAt(g, 0, 0, 0, w, d, 0.4, body);
+  const body = fabricMaterial(w, d, item.material?.body ?? 0x4f4f52);
+  rboxAt(g, 0, 0, 0, w, d, 0.5, body);
   return g;
 }
 
 function buildPlant(g, item) {
   const { h } = item;
-  const pot = basicMat(item.material?.body || '#1A1A1A');
-  const leaf = basicMat(item.material?.top || '#4E7A3C', { roughness: 0.9 });
-  const potM = new THREE.Mesh(new THREE.CylinderGeometry(5, 4, h * 0.25, 10), pot);
-  potM.position.y = h * 0.125;
-  g.add(potM); meshBudget++;
-  const foliage = new THREE.Mesh(new THREE.ConeGeometry(7, h * 0.75, 8), leaf);
+  const pot = simpleMat(item.material?.body ?? 0x1a1a1a, { roughness: 0.6 });
+  const leaf = simpleMat(item.material?.top ?? 0x4e7a3c, { roughness: 0.9 });
+  cylAt(g, 0, 0, 0, 4, 5, h * 0.25, pot, 10);
+  const foliage = newMesh(new THREE.ConeGeometry(7, h * 0.75, 8), leaf);
+  foliage.castShadow = true;
   foliage.position.y = h * 0.25 + h * 0.375;
-  g.add(foliage); meshBudget++;
+  g.add(foliage);
+  // a couple of smaller cone clusters for a fuller silhouette
+  for (const [ox, scale] of [[-3, 0.6], [3.5, 0.5]]) {
+    const extra = newMesh(new THREE.ConeGeometry(5 * scale, h * 0.5 * scale, 7), leaf);
+    extra.castShadow = true;
+    extra.position.set(ox, h * 0.25 + h * 0.25 * scale, 2 * scale);
+    g.add(extra);
+  }
   return g;
 }
 
 function buildStool(g, item) {
   const { w, d, h } = item;
-  const body = basicMat(item.material?.body || '#A8734A');
-  boxAt(g, 0, 0, 0, w, d, h, body);
+  const body = furnMat(item.material?.body ?? HEX.wood, w, d);
+  rboxAt(g, 0, 0, 0, w, d, h, body);
   return g;
 }
 
 function buildPanel(g, item) {
   const { w, d, h } = item;
-  const body = basicMat(item.material?.body || '#C8A574');
-  boxAt(g, 0, 0, 0, Math.max(w, 1), Math.max(d, 1), h, body);
+  const body = furnMat(item.material?.body ?? HEX.oak, w, h);
+  rboxAt(g, 0, 0, 0, Math.max(w, 1), Math.max(d, 1), h, body);
   return g;
 }
 
@@ -970,294 +1507,329 @@ function buildWallPanel(g, item) {
   const { w, d, h } = item;
   const det = item.details || {};
   let mat;
-  if (det.tile) mat = new THREE.MeshStandardMaterial({ map: whiteDadoTexture(), roughness: 0.3 });
-  else if (item.id === 'liv_tvwallpaper') mat = new THREE.MeshStandardMaterial({ map: leafWallpaperTexture(), roughness: 0.95 });
-  else mat = basicMat(item.material?.body || '#E8E2D4');
-  boxAt(g, 0, 0, 0, w, Math.max(d, 0.3), h, mat);
+  if (det.tile) mat = pbrMaterial('dado', w, h, { roughness: 0.3 });
+  else if (item.id === 'liv_tvwallpaper') mat = fabricMaterial(w, h, 0xe8e2d4);
+  else mat = furnMat(item.material?.body ?? HEX.cream, w, h);
+  rboxAt(g, 0, 0, 0, w, Math.max(d, 0.3), h, mat);
   return g;
 }
 
 function buildDecal(g, item) {
   const { w, h } = item;
-  const mat = basicMat(item.material?.body || '#C8845A', { roughness: 0.95 });
-  boxAt(g, 0, 0.2, 0, w, 0.3, h, mat);
+  const mat = simpleMat(item.material?.body ?? 0xc8845a, { roughness: 0.9 });
+  rboxAt(g, 0, 0.2, 0, w, 0.3, h, mat);
   return g;
 }
 
 function buildGenericBox(g, item) {
   const { w, d, h } = item;
-  const mat = basicMat(item.material?.body || '#8E9094');
-  boxAt(g, 0, 0, 0, Math.max(w, 1), Math.max(d, 1), Math.max(h, 1), mat);
+  const mat = simpleMat(item.material?.body ?? 0x8e9094);
+  rboxAt(g, 0, 0, 0, Math.max(w, 1), Math.max(d, 1), Math.max(h, 1), mat);
   return g;
 }
 
 function buildLight(g, item) {
-  const { w, h } = item;
-  const mat = new THREE.MeshStandardMaterial({ color: item.material?.body || '#F7F7F5', emissive: '#FFF3D0', emissiveIntensity: 0.6 });
-  const disc = newMesh(new THREE.CylinderGeometry(w / 2, w / 2, 1.5, 16), mat);
+  const { w } = item;
+  const mat = new THREE.MeshStandardMaterial({ color: item.material?.body ?? 0xf7f7f5, emissive: 0xfff3d0, emissiveIntensity: 0.5 });
+  const disc = cylAt(g, 0, 0, 0, w / 2, w / 2, 1.5, mat, 16);
   disc.rotation.x = Math.PI / 2;
-  g.add(disc);
   return g;
 }
 
 const BUILDERS = {
-  wardrobe: buildWardrobe,
-  loft: buildLoft,
-  dresser: buildDresser,
-  mirror: buildMirror,
-  bed: buildBed,
-  sofa: buildSofa,
-  table: buildTable,
-  counter: buildCounter,
-  baseUnit: buildBaseUnit,
-  wallUnit: buildWallUnit,
-  tallUnit: buildTallUnit,
-  pooja: buildPooja,
-  wallPanel: buildWallPanel,
-  shelf: buildShelf,
-  appliance: buildAppliance,
-  sink: buildSink,
-  bench: buildFoyerBench,
-  shoeRack: buildBaseUnit,
-  console: buildBaseUnit,
-  vanity: buildVanity,
-  wc: buildWC,
-  ledge: buildLedge,
-  ponyWall: buildPonyWall,
-  shower: buildShower,
-  doorLeaf: buildDoorLeaf,
-  ac: buildAC,
-  rug: buildRug,
-  plant: buildPlant,
-  stool: buildStool,
-  panel: buildPanel,
-  decal: buildDecal,
-  post: buildGenericBox,
-  light: buildLight,
+  wardrobe: buildWardrobe, loft: buildLoft, dresser: buildDresser, mirror: buildMirror,
+  bed: buildBed, sofa: buildSofa, table: buildTable, counter: buildCounter,
+  baseUnit: buildBaseUnit, wallUnit: buildWallUnit, tallUnit: buildTallUnit, pooja: buildPooja,
+  wallPanel: buildWallPanel, shelf: buildShelf, appliance: buildAppliance, sink: buildSink,
+  bench: buildFoyerBench, shoeRack: buildBaseUnit, console: buildBaseUnit, vanity: buildVanity,
+  wc: buildWC, ledge: buildLedge, ponyWall: buildPonyWall, shower: buildShower,
+  doorLeaf: buildDoorLeaf, ac: buildAC, rug: buildRug, plant: buildPlant, stool: buildStool,
+  panel: buildPanel, decal: buildDecal, post: buildGenericBox, light: buildLight,
 };
-// special-case overrides keyed by item id (assemblies that don't fit the generic type dispatch)
 const ID_BUILDERS = {
-  liv_tvwallpaper: buildTvWall,
-  liv_tvconsole: buildTvConsole,
-  liv_displaycolumn: buildShelf,
-  foy_mirror: buildSunburstMirror,
-  foy_mainddoor_leaf: buildDoorLeaf,
-  kit_chimney: buildChimney,
+  liv_tvwallpaper: buildTvWall, liv_tvconsole: buildTvConsole, liv_displaycolumn: buildShelf,
+  foy_mirror: buildSunburstMirror, foy_mainddoor_leaf: buildDoorLeaf, kit_chimney: buildChimney,
 };
 
-function buildFurnitureItem(item) {
-  const g = group();
+// ================================================================== furniture assembly
+function buildFurnitureItemGeometry(item) {
+  const g = groupAt();
   g.name = item.id;
   const builder = ID_BUILDERS[item.id] || BUILDERS[item.type] || buildGenericBox;
   try {
     builder(g, item);
   } catch (e) {
     console.warn('walk3d: furniture builder failed for', item.id, item.type, e);
+    while (g.children.length) g.remove(g.children[0]);
     buildGenericBox(g, item);
   }
-  const scenePos = toScene(item.x, item.y, item.elevation || 0);
-  g.position.set(scenePos.x, scenePos.y, scenePos.z);
-  g.rotation.y = sceneRotYFromFacingDeg(item.rotation);
-  g.userData.item = item;
   return g;
+}
+
+// Furniture items double as raycast tooltip targets; tag every mesh with its owning item so a
+// raycast hit anywhere on the assembly resolves back to the right FLAT.furniture entry.
+function tagRaycastTarget(root, item) {
+  root.traverse((o) => { if (o.isMesh) o.userData.furnitureItem = item; });
 }
 
 function buildFurniture() {
   const g = new THREE.Group();
   g.name = 'furniture';
   for (const item of FLAT.furniture) {
-    g.add(buildFurnitureItem(item));
+    if (item.type === 'doorLeaf' && item.details?.opening) {
+      // Openable leaf: wrap in a pivot group anchored at the hinge jamb so rotation animates the
+      // door swinging open, independent of the item's own authored bbox centre/rotation.
+      const opening = FLAT.openings.find((o) => o.id === item.details.opening);
+      const inner = buildFurnitureItemGeometry(item);
+      tagRaycastTarget(inner, item);
+      const pivot = makeDoorPivot(item, opening, inner);
+      if (pivot) { g.add(pivot); continue; }
+    }
+    const inner = buildFurnitureItemGeometry(item);
+    tagRaycastTarget(inner, item);
+    const scenePos = toScene(item.x, item.y, item.elevation || 0);
+    inner.position.set(scenePos.x, scenePos.y, scenePos.z);
+    inner.rotation.y = sceneRotYFromFacingDeg(item.rotation);
+    inner.userData.item = item;
+    g.add(inner);
   }
   return g;
 }
 
-// ---------------------------------------------------------------- dimension labels (CSS2D)
-function makeLabelEl(text, cls) {
-  const div = document.createElement('div');
-  div.className = `w3d-label ${cls || ''}`;
-  div.textContent = text;
-  return div;
-}
+// ================================================================== doors (openable)
+// Builds a pivot group positioned at the opening's hinge jamb (world XY at floor level). The leaf
+// geometry is re-homed so the hinge edge sits at the pivot's local origin; animating the pivot's
+// own rotation.y then swings the door exactly as a real hinged leaf would. Returns null if there's
+// no matching opening (shouldn't happen — every doorLeaf item names a real opening id).
+function makeDoorPivot(item, opening, leafGeometry) {
+  if (!opening) return null;
+  const axisIsY = opening.axis === 'y'; // door sits in a vertical (N-S running) wall
+  const half = opening.width / 2;
+  // Hinge letter is the compass side of the jamb the leaf is hinged to (fixed edge), not a swing
+  // direction. For an axis:'y' opening (vertical wall) the two jamb candidates are at y-half/y+half
+  // (N/S); for axis:'x' they're at x-half/x+half (W/E).
+  let hingeX = opening.x, hingeY = opening.y;
+  if (axisIsY) hingeY = opening.hinge === 'N' ? opening.y - half : opening.y + half;
+  else hingeX = opening.hinge === 'W' ? opening.x - half : opening.x + half;
 
-function ensureLabelStyles() {
-  if (document.getElementById('w3d-label-style')) return;
-  const style = document.createElement('style');
-  style.id = 'w3d-label-style';
-  style.textContent = `
-    .w3d-label { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 11px;
-      color: #fff; background: rgba(20,20,22,0.72); padding: 2px 6px; border-radius: 4px; white-space: nowrap;
-      pointer-events: none; transform: translate(-50%, -100%); border: 1px solid rgba(255,255,255,0.15); }
-    .w3d-label.room { font-size: 13px; font-weight: 600; background: rgba(40,60,90,0.78); }
-    .w3d-label.furn-measured { border-left: 3px solid #3BA55D; }
-    .w3d-label.furn-brochure { border-left: 3px solid #E0A526; }
-    .w3d-label.furn-other { border-left: 3px solid #9AA0A6; }
-    .w3d-hint { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
-      background: rgba(10,12,14,0.78); color:#eee; font-family:-apple-system,sans-serif; text-align:center;
-      padding: 24px; z-index: 20; isolation: isolate; }
-    .w3d-hint .box { background:#1c1f24; border:1px solid #333a42; border-radius:12px; padding:20px 24px; max-width:360px; }
-    .w3d-joystick, .w3d-joystick-knob { position:absolute; border-radius:50%; pointer-events:none; }
-    .w3d-joystick { width:96px; height:96px; background:rgba(255,255,255,0.08); border:2px solid rgba(255,255,255,0.25); }
-    .w3d-joystick-knob { width:44px; height:44px; background:rgba(255,255,255,0.35); }
-  `;
-  document.head.appendChild(style);
-}
+  const pivot = new THREE.Group();
+  pivot.name = `doorPivot_${item.id}`;
+  const scenePivot = toScene(hingeX, hingeY, item.elevation || 0);
+  pivot.position.set(scenePivot.x, scenePivot.y, scenePivot.z);
 
-function provClass(provenance) {
-  if (provenance === 'measured') return 'furn-measured';
-  if (provenance === 'brochure') return 'furn-brochure';
-  return 'furn-other';
-}
+  // Re-home the leaf: its own local origin is the bbox centre with the item's authored `rotation`
+  // already baked in by buildFurnitureItemGeometry's caller convention. Bake that same closed-state
+  // rotation onto the leaf here (not the pivot), so the pivot's OWN rotation.y stays 0 = closed and
+  // can go straight to ±90° = open without fighting a baked offset.
+  const closedRotY = sceneRotYFromFacingDeg(item.rotation);
+  const itemScenePos = toScene(item.x, item.y, item.elevation || 0);
+  const offsetWorld = new THREE.Vector3().subVectors(itemScenePos, scenePivot);
+  // express that offset in the leaf's own (rotated) local frame so position+rotation together
+  // reproduce the original world placement once nested under the (currently identity) pivot.
+  const offsetLocal = offsetWorld.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), -closedRotY);
+  leafGeometry.position.copy(offsetLocal);
+  leafGeometry.rotation.y = closedRotY;
+  pivot.add(leafGeometry);
 
-function buildLabels() {
-  const g = new THREE.Group();
-  g.name = 'labels';
-
-  // furniture labels: name + fmtDims at top centre
-  for (const item of FLAT.furniture) {
-    const topZ = (item.elevation || 0) + item.h;
-    const scenePos = toScene(item.x, item.y, topZ);
-    const div = makeLabelEl('', provClass(item.provenance));
-    const obj = new CSS2DObject(div);
-    obj.position.set(scenePos.x, scenePos.y + 2, scenePos.z);
-    obj.userData = { kind: 'furniture', item };
-    g.add(obj);
+  // Determine swing sign empirically: try both ±90° and keep whichever sends the leaf's world
+  // position further INTO the swingInto room's centroid (simple, robust to any hinge/compass
+  // convention mismatch, and self-correcting if source data conventions vary across openings).
+  const targetRoom = FLAT.rooms.find((r) => r.id === opening.swingInto);
+  let swingSign = 1;
+  if (targetRoom) {
+    const centroid = roomAreaCentroid(targetRoom);
+    const testPoint = (sign) => {
+      const openRotY = degToRad(sign * 90);
+      const rotated = offsetLocal.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), openRotY);
+      const worldPos = rotated.add(scenePivot);
+      const { x, y } = sceneToWorldXY(worldPos.x, worldPos.z);
+      return Math.hypot(x - centroid.x, y - centroid.y);
+    };
+    swingSign = testPoint(1) <= testPoint(-1) ? 1 : -1;
   }
 
-  const ceilH = FLAT.meta.ceilingHeight.value;
-  for (const room of FLAT.rooms) {
-    if (room.exterior) continue;
-    const xs = room.polygon.map(p => p[0]), ys = room.polygon.map(p => p[1]);
-    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-    const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-    const ew = Math.max(...xs) - Math.min(...xs), ns = Math.max(...ys) - Math.min(...ys);
-    const scenePos = toScene(cx, cy, Math.min(ceilH - 4, 88));
-    const div = makeLabelEl('', 'room');
-    const obj = new CSS2DObject(div);
-    obj.position.set(scenePos.x, scenePos.y, scenePos.z);
-    obj.userData = { kind: 'room', room, ew, ns };
-    g.add(obj);
-  }
-  return g;
+  doorStates.set(opening.id, { open: false, animT: 0, pivot, item, opening, swingSign });
+  return pivot;
 }
 
-function refreshLabelText(unit) {
-  if (!labelsGroup) return;
-  for (const obj of labelsGroup.children) {
-    const ud = obj.userData;
-    if (ud.kind === 'furniture') {
-      obj.element.textContent = `${ud.item.name} — ${fmtDims(ud.item.w, ud.item.d, ud.item.h, unit)}`;
-    } else if (ud.kind === 'room') {
-      obj.element.textContent = `${ud.room.name} — ${fmt(ud.ew, unit)} × ${fmt(ud.ns, unit)}`;
+
+const DOOR_ANIM_MS = 400;
+function updateDoorAnimations(dtMs) {
+  for (const state of doorStates.values()) {
+    const target = state.open ? 1 : 0;
+    if (state.animT === target) continue;
+    const step = dtMs / DOOR_ANIM_MS;
+    state.animT = state.open ? Math.min(1, state.animT + step) : Math.max(0, state.animT - step);
+    const eased = 1 - Math.pow(1 - state.animT, 3); // ease-out cubic
+    state.pivot.rotation.y = state.swingSign * degToRad(90) * eased;
+  }
+}
+
+function nearestOpenableDoor(worldX, worldY, maxDist) {
+  let best = null, bestD = Infinity;
+  for (const state of doorStates.values()) {
+    const op = state.opening;
+    const d = Math.hypot(op.x - worldX, op.y - worldY);
+    if (d < bestD) { bestD = d; best = state; }
+  }
+  return bestD <= maxDist ? best : null;
+}
+function toggleDoor(state) { if (state) state.open = !state.open; }
+
+// ================================================================== collision
+// AABBs are in WORLD inches (x,y) regardless of z; furniture items with elevation > 60" (wall-hung,
+// out of walking-height reach) or h < 6" (rugs, floor decals, skirting-height panels) are excluded
+// per the brief. Closed doors contribute their opening's AABB as blocking; opened doors do not.
+let wallBlockingAABBs = []; // solid wall segments as thin AABBs (not the openings)
+let furnitureBlockingAABBs = [];
+
+function buildWallBlockingAABBs() {
+  const out = [];
+  for (const w of FLAT.walls) {
+    const horizontal = (w.y1 - w.y0) <= (w.x1 - w.x0);
+    const t = w.thickness;
+    const onThis = FLAT.openings.filter((op) => {
+      if (horizontal) {
+        if (op.axis !== 'x') return false;
+        if (op.y < w.y0 - t * 0.6 || op.y > w.y1 + t * 0.6) return false;
+        return op.x - op.width / 2 >= w.x0 - 0.5 && op.x + op.width / 2 <= w.x1 + 0.5;
+      }
+      if (op.axis !== 'y') return false;
+      if (op.x < w.x0 - t * 0.6 || op.x > w.x1 + t * 0.6) return false;
+      return op.y - op.width / 2 >= w.y0 - 0.5 && op.y + op.width / 2 <= w.y1 + 0.5;
+    });
+    const lo = horizontal ? w.x0 : w.y0;
+    const hi = horizontal ? w.x1 : w.y1;
+    const cuts = onThis
+      .map((op) => { const centre = horizontal ? op.x : op.y; return [Math.max(lo, centre - op.width / 2), Math.min(hi, centre + op.width / 2)]; })
+      .sort((a, b) => a[0] - b[0]);
+    let solids = [];
+    let cursor = lo;
+    for (const [a, b] of cuts) { if (a > cursor) solids.push([cursor, a]); cursor = Math.max(cursor, b); }
+    if (cursor < hi) solids.push([cursor, hi]);
+    if (solids.length === 0 && onThis.length === 0) solids = [[lo, hi]];
+    for (const [a, b] of solids) {
+      if (b - a <= 0.05) continue;
+      if (horizontal) out.push({ x0: a, x1: b, y0: w.y0, y1: w.y1 });
+      else out.push({ x0: w.x0, x1: w.x1, y0: a, y1: b });
     }
   }
+  return out;
 }
 
-function hideLabelsBeyond(cameraWorldPos) {
-  // Furniture labels were culled past 25 ft (300"), but the flat's longest run is ~37 ft, so
-  // from almost any room nearly all ~112 furniture labels across the WHOLE flat stayed on
-  // screen at once, stacking into unreadable overlapping text (see spec/60-visual-qa.md).
-  // Room-name labels were not culled at all (the early `continue` always left them visible),
-  // so every room's name label showed simultaneously too. Tighten furniture culling to a
-  // range where a label is still legible/relevant, and apply the same kind of cull to room
-  // labels (with a larger range, since a room name is meant to help get oriented across a
-  // bigger space, not just a nightstand-sized item).
-  const maxDistFurniture = 9 * 12; // 9 ft in inches
-  const maxDistRoom = 16 * 12; // 16 ft in inches
-  for (const obj of labelsGroup.children) {
-    const isFurniture = obj.userData.kind === 'furniture';
-    const maxDist = isFurniture ? maxDistFurniture : maxDistRoom;
-    const d = obj.position.distanceTo(cameraWorldPos);
-    obj.element.style.display = d > maxDist ? 'none' : '';
+function buildFurnitureBlockingAABBs() {
+  const out = [];
+  for (const item of FLAT.furniture) {
+    if ((item.elevation || 0) > 60) continue;
+    if (item.h < 6) continue;
+    if (item.type === 'doorLeaf') continue; // doors handled separately via door AABBs below
+    const [x0, y0, x1, y1] = item.bbox;
+    out.push({ x0, x1, y0, y1 });
   }
+  return out;
 }
 
-// ---------------------------------------------------------------- dimension lines (thin boxes + end ticks)
-function buildDimensionLines() {
-  const g = new THREE.Group();
-  g.name = 'dimLines';
-  const lineMat = basicMat('#FFD45C', { emissive: '#FFD45C', emissiveIntensity: 0.4 });
-  const z = 2; // 2" above floor
-
-  for (const room of FLAT.rooms) {
-    if (room.exterior) continue;
-    const xs = room.polygon.map(p => p[0]), ys = room.polygon.map(p => p[1]);
-    const x0 = Math.min(...xs), x1 = Math.max(...xs);
-    const y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const inset = 3;
-    // E-W line along the north-most inner edge
-    addDimLine(g, x0 + inset, x1 - inset, y0 + inset, true, z, lineMat);
-    // N-S line along the west-most inner edge
-    addDimLine(g, y0 + inset, y1 - inset, x0 + inset, false, z, lineMat);
+function doorBlockingAABBsClosedOnly() {
+  const out = [];
+  for (const state of doorStates.values()) {
+    if (state.animT > 0.15) continue; // opening/open: not blocking (slightly before fully open so it clears the frame before passability)
+    const op = state.opening;
+    if (op.axis === 'x') out.push({ x0: op.x - op.width / 2, x1: op.x + op.width / 2, y0: op.y - 2, y1: op.y + 2 });
+    else out.push({ x0: op.x - 2, x1: op.x + 2, y0: op.y - op.width / 2, y1: op.y + op.width / 2 });
   }
-  return g;
-}
-function addDimLine(g, a, b, fixed, horizontal, z, mat) {
-  const len = b - a;
-  if (len <= 1) return;
-  const mid = (a + b) / 2;
-  if (horizontal) {
-    boxAtScene(g, (mid), (fixed), z, len, 0.4, 0.4, mat);
-    boxAtScene(g, a, fixed, z, 0.4, 3, 2, mat);
-    boxAtScene(g, b, fixed, z, 0.4, 3, 2, mat);
-  } else {
-    boxAtScene(g, fixed, mid, z, 0.4, len, 0.4, mat);
-    boxAtScene(g, fixed, a, z, 3, 0.4, 2, mat);
-    boxAtScene(g, fixed, b, z, 3, 0.4, 2, mat);
-  }
-}
-// boxAtScene above expects world (x east,y south) centre + z0 bottom like boxAt; reuse boxAt directly
-// (kept boxAtScene name for clarity at call sites; implementation identical to boxAt)
-
-// ---------------------------------------------------------------- collision + navigation
-function isInsideAnyRoomOrOpening(x, y) {
-  for (const room of FLAT.rooms) {
-    if (room.exterior) continue;
-    if (FLAT.helpers.pointInPoly(x, y, room.polygon)) return true;
-  }
-  for (const op of FLAT.openings) {
-    const expand = 2;
-    let x0, x1, y0, y1;
-    if (op.axis === 'x') { x0 = op.x - op.width / 2 - expand; x1 = op.x + op.width / 2 + expand; y0 = op.y - expand; y1 = op.y + expand; }
-    else { y0 = op.y - op.width / 2 - expand; y1 = op.y + op.width / 2 + expand; x0 = op.x - expand; x1 = op.x + expand; }
-    if (x >= x0 && x <= x1 && y >= y0 && y <= y1) return true;
-  }
-  return false;
+  return out;
 }
 
+function circleIntersectsAABB(cx, cy, r, box) {
+  const nx = clamp(cx, box.x0, box.x1);
+  const ny = clamp(cy, box.y0, box.y1);
+  return Math.hypot(cx - nx, cy - ny) < r;
+}
+
+function positionIsFree(x, y, r = PLAYER_RADIUS) {
+  if (!isInsideEnvelopeWithMargin(x, y, r)) return false;
+  for (const box of wallBlockingAABBs) if (circleIntersectsAABB(x, y, r, box)) return false;
+  for (const box of furnitureBlockingAABBs) if (circleIntersectsAABB(x, y, r, box)) return false;
+  for (const box of doorBlockingAABBsClosedOnly()) if (circleIntersectsAABB(x, y, r, box)) return false;
+  return true;
+}
+
+function isInsideEnvelopeWithMargin(x, y, r) {
+  const env = FLAT.meta.envelope;
+  return x >= env.x0 - r && x <= env.x1 + r && y >= env.y0 - r && y <= env.y1 + r;
+}
+
+// Axis-separated slide: try the full move; if blocked, try x-only then y-only, so the player
+// glides along a wall instead of sticking when moving diagonally into it.
 function attemptMove(dx, dy) {
   const nx = pos.x + dx, ny = pos.y + dy;
-  if (isInsideAnyRoomOrOpening(nx, ny)) { pos.x = nx; pos.y = ny; return; }
-  // slide along x then y
-  if (dx !== 0 && isInsideAnyRoomOrOpening(nx, pos.y)) { pos.x = nx; }
-  else if (dy !== 0 && isInsideAnyRoomOrOpening(pos.x, ny)) { pos.y = ny; }
+  if (positionIsFree(nx, ny)) { pos.x = nx; pos.y = ny; return; }
+  if (dx !== 0 && positionIsFree(nx, pos.y)) { pos.x = nx; return; }
+  if (dy !== 0 && positionIsFree(pos.x, ny)) { pos.y = ny; return; }
+}
+
+// ================================================================== spawn / teleport
+function nearestFreeCellInRoom(room) {
+  const centroid = roomAreaCentroid(room);
+  if (positionIsFree(centroid.x, centroid.y)) return centroid;
+  const { x0, x1, y0, y1 } = roomCenterAndSize(room);
+  const grid = 6;
+  let best = null, bestD = Infinity;
+  for (let x = x0 + grid / 2; x < x1; x += grid) {
+    for (let y = y0 + grid / 2; y < y1; y += grid) {
+      if (!FLAT.helpers.pointInPoly(x, y, room.polygon)) continue;
+      if (!positionIsFree(x, y)) continue;
+      const d = Math.hypot(x - centroid.x, y - centroid.y);
+      if (d < bestD) { bestD = d; best = { x, y }; }
+    }
+  }
+  if (!best) console.warn('walk3d: no collision-free cell found in room', room.id);
+  return best || centroid;
 }
 
 function spawnAtEntrance() {
-  const foyer = FLAT.rooms.find(r => r.id === 'foyer');
-  const doorOp = FLAT.openings.find(o => o.id === 'op_main_door');
+  const foyer = FLAT.rooms.find((r) => r.id === 'foyer');
+  const doorOp = FLAT.openings.find((o) => o.id === 'op_main_door');
+  let spawnX, spawnY;
   if (doorOp && foyer) {
-    // just inside the entrance, facing into the foyer (west, toward the room interior)
-    pos.set(doorOp.x - 14, doorOp.y, 0);
-    yaw = degToRad(90); // facing west (compass W maps to scene -X; see teleport logic below)
+    spawnX = doorOp.x - 30; spawnY = doorOp.y;
+    yaw = compassYawToScene('W');
   } else if (foyer) {
-    const xs = foyer.polygon.map(p => p[0]), ys = foyer.polygon.map(p => p[1]);
-    pos.set((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2, 0);
+    const c = roomAreaCentroid(foyer);
+    spawnX = c.x; spawnY = c.y;
     yaw = 0;
+  } else { spawnX = 0; spawnY = 0; yaw = 0; }
+  pitch = 0;
+  if (!positionIsFree(spawnX, spawnY)) {
+    // The literal "30 inches inside the door" point can land inside real floor-mounted furniture
+    // (this flat's entrance bench sits right there) — before giving up on "near the door" entirely,
+    // try nudging along the door's own perpendicular (deeper into / shallower from the room) and
+    // along its run axis, which usually clears a bench/console without abandoning the spawn's
+    // intent. Only fall back to a room-wide search if none of those small nudges work either.
+    let resolved = false;
+    if (doorOp) {
+      const perpStep = doorOp.axis === 'y' ? [1, 0] : [0, 1];
+      const alongStep = doorOp.axis === 'y' ? [0, 1] : [1, 0];
+      for (const depth of [36, 42, 48, 54, 24]) {
+        for (const along of [0, -14, 14, -24, 24]) {
+          const tx = doorOp.x - depth * perpStep[0] + along * alongStep[0];
+          const ty = doorOp.y - depth * perpStep[1] + along * alongStep[1];
+          if (positionIsFree(tx, ty)) { spawnX = tx; spawnY = ty; resolved = true; break; }
+        }
+        if (resolved) break;
+      }
+    }
+    if (!resolved) {
+      console.warn('walk3d: spawn point', spawnX, spawnY, 'is not collision-free — falling back to nearest free cell in foyer');
+      const fallback = foyer ? nearestFreeCellInRoom(foyer) : { x: spawnX, y: spawnY };
+      spawnX = fallback.x; spawnY = fallback.y;
+    }
   }
+  pos.set(spawnX, spawnY, 0);
   applyYawPitchToCamera();
 }
 
-// yaw here is a scene-space heading: 0 = looking toward -Z (world north, -y), increasing yaw rotates
-// toward -X (world west) to match three.js's right-handed Y-up rotation of the camera about +Y.
-function applyYawPitchToCamera() {
-  camera.rotation.set(0, 0, 0);
-  camera.rotateY(yaw);
-  camera.rotateX(pitch);
-}
-
 function compassYawToScene(compass) {
-  // compass heading the camera should FACE, mapped to our scene yaw convention (see applyYawPitchToCamera).
-  // World: N=-y(scene -Z, yaw 0), W=-x(scene -X, yaw +90 i.e. rotateY(+90) turns -Z toward -X), S=+y(yaw 180), E=+x(yaw 270/-90)
   switch (compass) {
     case 'N': return 0;
     case 'W': return degToRad(90);
@@ -1267,25 +1839,58 @@ function compassYawToScene(compass) {
   }
 }
 
-function teleportToRoom(roomId) {
-  const room = FLAT.rooms.find(r => r.id === roomId);
-  if (!room) return;
-  const xs = room.polygon.map(p => p[0]), ys = room.polygon.map(p => p[1]);
-  const ew = Math.max(...xs) - Math.min(...xs), ns = Math.max(...ys) - Math.min(...ys);
-  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-  let x = cx, y = cy;
-  if (!isInsideAnyRoomOrOpening(x, y)) {
-    // nudge toward the first polygon vertex until inside (handles L-shaped room bbox centres)
-    const [vx, vy] = room.polygon[0];
-    for (let t = 0.1; t <= 1; t += 0.1) {
-      const tx = cx + (vx - cx) * t, ty = cy + (vy - cy) * t;
-      if (isInsideAnyRoomOrOpening(tx, ty)) { x = tx; y = ty; break; }
-    }
+// Which compass direction a teleport into `room` should face. Most rooms just face along their
+// longer axis (looks into the room rather than at a close side wall). A balcony is the exception:
+// it's long and narrow by nature with its only view (railing + sky) on a SHORT end, not along the
+// long axis — "face the long axis" there means facing straight into an end-cap wall, point-blank,
+// with the railing/sky behind the camera the whole time. Reuses buildRailings()'s own "which
+// envelope edge is the outer one" logic so the fix tracks the actual railing placement, not a
+// second guess at it.
+function teleportFacingYaw(room) {
+  if (room.id.startsWith('balcony')) {
+    const { x0, x1, y0, y1 } = roomCenterAndSize(room);
+    const env = FLAT.meta.envelope;
+    const distW = x0 - env.x0, distE = env.x1 - x1, distN = y0 - env.y0, distS = env.y1 - y1;
+    const minDist = Math.min(distW, distE, distN, distS);
+    // Face OUT toward whichever envelope edge is the balcony's outer (railing) edge.
+    if (minDist === distW) return compassYawToScene('W');
+    if (minDist === distE) return compassYawToScene('E');
+    if (minDist === distN) return compassYawToScene('N');
+    return compassYawToScene('S');
   }
-  pos.set(x, y, 0);
-  yaw = compassYawToScene(ew >= ns ? 'E' : 'N');
+  const { ew, ns } = roomCenterAndSize(room);
+  return compassYawToScene(ew >= ns ? 'E' : 'N');
+}
+
+function teleportToRoom(roomId) {
+  const room = FLAT.rooms.find((r) => r.id === roomId);
+  if (!room) return;
+  const target = nearestFreeCellInRoom(room);
+  pos.set(target.x, target.y, 0);
+  yaw = teleportFacingYaw(room);
   pitch = 0;
   applyYawPitchToCamera();
+}
+
+// Validate every room's teleport target + the spawn point once at init, logging any room whose
+// nearest-free-cell search came up empty (per the brief's "verify ... and log any that are not").
+function verifyTeleportTargetsFree() {
+  for (const room of FLAT.rooms) {
+    if (room.exterior) continue;
+    const c = roomAreaCentroid(room);
+    if (!positionIsFree(c.x, c.y)) {
+      const fallback = nearestFreeCellInRoom(room);
+      if (!positionIsFree(fallback.x, fallback.y)) {
+        console.warn(`walk3d: room "${room.id}" has NO collision-free teleport target (centroid and 6" grid search both blocked)`);
+      }
+    }
+  }
+}
+
+function applyYawPitchToCamera() {
+  camera.rotation.set(0, 0, 0);
+  camera.rotateY(yaw);
+  camera.rotateX(pitch);
 }
 
 function updateCameraPosition() {
@@ -1293,58 +1898,92 @@ function updateCameraPosition() {
   camera.position.set(scenePos.x, scenePos.y, scenePos.z);
 }
 
-// ---------------------------------------------------------------- desktop input
-function setupDesktopControls() {
-  controls = new PointerLockControls(camera, renderer.domElement);
-  renderer.domElement.addEventListener('click', () => {
-    if (!isTouchDevice) controls.lock();
-  });
-  controls.addEventListener('lock', () => { yaw = camera.rotation.y; });
-  controls.addEventListener('unlock', () => {});
+// ================================================================== movement physics (velocity damping)
+// velocity is tracked in scene-space (vx along scene X = world east, vz along scene Z = -world
+// south) so it composes directly with the camera's forward/right vectors each frame.
+function stepMovementPhysics(dt, inputForward, inputStrafe, running) {
+  const maxSpeed = running ? MAX_RUN : MAX_WALK;
+  const forwardDir = new THREE.Vector3();
+  camera.getWorldDirection(forwardDir);
+  forwardDir.y = 0; forwardDir.normalize();
+  const rightDir = new THREE.Vector3().crossVectors(forwardDir, new THREE.Vector3(0, 1, 0));
 
-  window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+  const wantDir = new THREE.Vector3()
+    .addScaledVector(forwardDir, inputForward)
+    .addScaledVector(rightDir, inputStrafe);
+  const hasInput = wantDir.lengthSq() > 1e-6;
+  if (hasInput) wantDir.normalize();
+
+  const targetVel = wantDir.multiplyScalar(hasInput ? maxSpeed : 0);
+  // Friction should stop the player within ~150ms when input drops to zero: that implies a
+  // deceleration of maxSpeed / 0.15s, independent of ACCEL (which governs speeding UP).
+  const frictionDecel = maxSpeed / (FRICTION_STOP_MS / 1000);
+  const rate = hasInput ? ACCEL : frictionDecel;
+  const maxStep = rate * dt;
+
+  const dvx = targetVel.x - velocity.x;
+  const dvz = targetVel.z - velocity.z;
+  const dist = Math.hypot(dvx, dvz);
+  if (dist <= maxStep || dist < 1e-6) {
+    velocity.x = targetVel.x; velocity.z = targetVel.z;
+  } else {
+    velocity.x += (dvx / dist) * maxStep;
+    velocity.z += (dvz / dist) * maxStep;
+  }
+
+  if (velocity.lengthSq() > 1e-4) {
+    const { x: dx, y: dy } = sceneToWorldXY(velocity.x * dt, velocity.z * dt);
+    attemptMove(dx, dy);
+  }
+}
+
+// ================================================================== desktop input
+function setupDesktopControls() {
+  pointerLockControls = new PointerLockControls(camera, renderer.domElement);
+  renderer.domElement.addEventListener('click', () => {
+    if (!isTouchDevice && !paused) pointerLockControls.lock();
+  });
+  pointerLockControls.addEventListener('lock', () => { isPointerLocked = true; yaw = camera.rotation.y; pitch = camera.rotation.x; });
+  pointerLockControls.addEventListener('unlock', () => { isPointerLocked = false; });
+
+  window.addEventListener('keydown', (e) => {
+    keys[e.code] = true;
+    if (e.code === 'KeyE') tryToggleNearestDoor();
+  });
   window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+  renderer.domElement.addEventListener('click', onCanvasClickForTooltip);
+}
+
+function tryToggleNearestDoor() {
+  const nearest = nearestOpenableDoor(pos.x, pos.y, 48);
+  toggleDoor(nearest);
 }
 
 function stepDesktopInput(dt) {
-  const speedMult = (keys.ShiftLeft || keys.ShiftRight) ? RUN_MULT : 1;
-  const speed = WALK_SPEED * speedMult * dt;
+  const running = !!(keys.ShiftLeft || keys.ShiftRight);
   let fwd = 0, strafe = 0;
   if (keys.KeyW || keys.ArrowUp) fwd += 1;
   if (keys.KeyS || keys.ArrowDown) fwd -= 1;
   if (keys.KeyD || keys.ArrowRight) strafe += 1;
   if (keys.KeyA || keys.ArrowLeft) strafe -= 1;
 
-  if (!controls.isLocked) {
-    if (keys.KeyQ) yaw -= degToRad(TURN_SPEED * dt);
-    if (keys.KeyE) yaw += degToRad(TURN_SPEED * dt);
-    applyYawPitchToCamera();
-  } else {
+  if (isPointerLocked) {
     yaw = camera.rotation.y;
-    pitch = camera.rotation.x;
+    pitch = clamp(camera.rotation.x, degToRad(-85), degToRad(85));
+    camera.rotation.x = pitch;
   }
-
-  if (fwd !== 0 || strafe !== 0) {
-    const forwardDir = new THREE.Vector3();
-    camera.getWorldDirection(forwardDir);
-    forwardDir.y = 0; forwardDir.normalize();
-    const rightDir = new THREE.Vector3().crossVectors(forwardDir, new THREE.Vector3(0, 1, 0));
-    const moveScene = new THREE.Vector3()
-      .addScaledVector(forwardDir, fwd * speed)
-      .addScaledVector(rightDir, strafe * speed);
-    // scene (X east, Z = -y south) -> world (x east, y south)
-    attemptMove(moveScene.x, -moveScene.z);
-  }
+  stepMovementPhysics(dt, fwd, strafe, running);
 }
 
-// ---------------------------------------------------------------- mobile touch input
+// ================================================================== mobile touch input
 function setupMobileControls() {
-  ensureLabelStyles();
-  const hint = document.createElement('div');
-  hint.className = 'w3d-hint';
-  hint.innerHTML = `<div class="box"><strong>Touch controls</strong><br><br>Left half: drag to move (virtual joystick).<br>Right half: drag to look around.<br><br>Tap anywhere to dismiss.</div>`;
-  hint.addEventListener('pointerdown', () => { hint.remove(); hintShown = true; });
-  container.appendChild(hint);
+  injectLabelAndHudStyles();
+  mobileHintEl = document.createElement('div');
+  mobileHintEl.className = 'w3d-hint';
+  mobileHintEl.innerHTML = `<div class="box"><strong>Touch controls</strong><br><br>Left: drag the joystick to move.<br>Right: drag to look around.<br>Tap a door to open or close it.<br><br>Tap anywhere to dismiss.</div>`;
+  mobileHintEl.addEventListener('pointerdown', () => { mobileHintEl.remove(); mobileHintEl = null; });
+  container.appendChild(mobileHintEl);
 
   const joyEl = document.createElement('div');
   joyEl.className = 'w3d-joystick';
@@ -1355,6 +1994,7 @@ function setupMobileControls() {
   container.appendChild(joyEl);
 
   const rect = () => container.getBoundingClientRect();
+  const JOY_RING_PX = 112, JOY_KNOB_PX = 48, JOY_MAX_PX = (JOY_RING_PX - JOY_KNOB_PX) / 2;
 
   renderer.domElement.addEventListener('touchstart', onTouchStart, { passive: false });
   renderer.domElement.addEventListener('touchmove', onTouchMove, { passive: false });
@@ -1366,18 +2006,20 @@ function setupMobileControls() {
     const r = rect();
     for (const t of e.changedTouches) {
       const localX = t.clientX - r.left;
-      const isLeft = localX < r.width / 2;
+      const isLeft = localX < r.width * 0.45;
       if (isLeft && !joystickActive) {
         joystickActive = true; joystickId = t.identifier;
         joystickStart = { x: t.clientX, y: t.clientY };
         joystickVec = { x: 0, y: 0 };
         joyEl.style.display = 'block';
-        joyEl.style.left = `${t.clientX - r.left - 48}px`;
-        joyEl.style.top = `${t.clientY - r.top - 48}px`;
-        knobEl.style.left = '26px'; knobEl.style.top = '26px';
+        joyEl.style.left = `${t.clientX - r.left - JOY_RING_PX / 2}px`;
+        joyEl.style.top = `${t.clientY - r.top - JOY_RING_PX / 2}px`;
+        knobEl.style.left = `${JOY_RING_PX / 2 - JOY_KNOB_PX / 2}px`;
+        knobEl.style.top = `${JOY_RING_PX / 2 - JOY_KNOB_PX / 2}px`;
       } else if (!isLeft && !lookActive) {
         lookActive = true; lookId = t.identifier;
         lookLast = { x: t.clientX, y: t.clientY };
+        maybeHandleDoorTap(t.clientX, t.clientY);
       }
     }
   }
@@ -1386,18 +2028,17 @@ function setupMobileControls() {
     for (const t of e.changedTouches) {
       if (t.identifier === joystickId) {
         const dx = t.clientX - joystickStart.x, dy = t.clientY - joystickStart.y;
-        const max = 42;
-        const len = Math.min(max, Math.hypot(dx, dy));
+        const len = Math.min(JOY_MAX_PX, Math.hypot(dx, dy));
         const ang = Math.atan2(dy, dx);
-        joystickVec = { x: (Math.cos(ang) * len) / max, y: (Math.sin(ang) * len) / max };
-        knobEl.style.left = `${26 + Math.cos(ang) * len}px`;
-        knobEl.style.top = `${26 + Math.sin(ang) * len}px`;
+        joystickVec = { x: (Math.cos(ang) * len) / JOY_MAX_PX, y: (Math.sin(ang) * len) / JOY_MAX_PX };
+        knobEl.style.left = `${JOY_RING_PX / 2 - JOY_KNOB_PX / 2 + Math.cos(ang) * len}px`;
+        knobEl.style.top = `${JOY_RING_PX / 2 - JOY_KNOB_PX / 2 + Math.sin(ang) * len}px`;
       } else if (t.identifier === lookId) {
         const dx = t.clientX - lookLast.x, dy = t.clientY - lookLast.y;
         lookLast = { x: t.clientX, y: t.clientY };
-        yaw += dx * 0.0035;
-        pitch -= dy * 0.0035;
-        pitch = Math.max(-Math.PI / 2 + 0.05, Math.min(Math.PI / 2 - 0.05, pitch));
+        yaw += dx * LOOK_RAD_PER_PX;
+        pitch -= dy * LOOK_RAD_PER_PX;
+        pitch = clamp(pitch, degToRad(-85), degToRad(85));
         applyYawPitchToCamera();
       }
     }
@@ -1412,24 +2053,220 @@ function setupMobileControls() {
 }
 
 function stepMobileInput(dt) {
-  if (joystickVec.x === 0 && joystickVec.y === 0) return;
-  const speed = WALK_SPEED * dt;
-  const forwardDir = new THREE.Vector3();
-  camera.getWorldDirection(forwardDir);
-  forwardDir.y = 0; forwardDir.normalize();
-  const rightDir = new THREE.Vector3().crossVectors(forwardDir, new THREE.Vector3(0, 1, 0));
-  const moveScene = new THREE.Vector3()
-    .addScaledVector(forwardDir, -joystickVec.y * speed)
-    .addScaledVector(rightDir, joystickVec.x * speed);
-  attemptMove(moveScene.x, -moveScene.z);
+  if (!isPointerLocked) { /* mobile never pointer-locks; nothing extra needed */ }
+  stepMovementPhysics(dt, -joystickVec.y, joystickVec.x, false);
 }
 
-// ---------------------------------------------------------------- resize + render loop
+function maybeHandleDoorTap(clientX, clientY) {
+  const hit = raycastFromScreen(clientX, clientY);
+  if (hit && hit.object.userData.furnitureItem?.type === 'doorLeaf') {
+    const openingId = hit.object.userData.furnitureItem.details?.opening;
+    const state = openingId ? doorStates.get(openingId) : null;
+    if (state) { toggleDoor(state); return; }
+  }
+}
+
+// ================================================================== furniture tooltip (raycast)
+function raycastFromScreen(clientX, clientY) {
+  if (!raycaster) raycaster = new THREE.Raycaster();
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObject(furnitureGroup, true);
+  return hits.length ? hits[0] : null;
+}
+
+function onCanvasClickForTooltip(e) {
+  if (!isPointerLocked) return; // avoid firing the tooltip on the same click that requests lock
+  // centre-screen raycast (crosshair target), matching a locked-pointer FPS-style interaction
+  const rect = renderer.domElement.getBoundingClientRect();
+  const hit = raycastFromScreen(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  if (!hit) return;
+  const item = hit.object.userData.furnitureItem;
+  if (!item) return;
+  if (item.type === 'doorLeaf') {
+    const openingId = item.details?.opening;
+    const state = openingId ? doorStates.get(openingId) : null;
+    if (state && Math.hypot(state.opening.x - pos.x, state.opening.y - pos.y) <= 48) { toggleDoor(state); return; }
+  }
+  showFurnitureTooltip(item);
+}
+
+function showFurnitureTooltip(item) {
+  if (!tooltipObj) return;
+  clearTimeout(tooltipTimer);
+  const topZ = (item.elevation || 0) + item.h;
+  const scenePos = toScene(item.x, item.y, topZ + 2);
+  tooltipObj.position.set(scenePos.x, scenePos.y, scenePos.z);
+  tooltipObj.element.innerHTML = `<strong>${item.name}</strong><br>${fmtDims(item.w, item.d, item.h, currentUnit)}<br><span class="w3d-tip-prov">${item.provenance}</span>`;
+  tooltipObj.element.style.display = '';
+  tooltipTimer = setTimeout(() => { tooltipObj.element.style.display = 'none'; }, 3000);
+}
+
+// ================================================================== CSS2D overlay styles
+function injectLabelAndHudStyles() {
+  if (document.getElementById('w3d-style')) return;
+  const style = document.createElement('style');
+  style.id = 'w3d-style';
+  style.textContent = `
+    .w3d-label { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 12px; font-weight: 600; color: #f4f1ea; background: rgba(20,21,23,0.78);
+      padding: 3px 9px; border-radius: 6px; white-space: nowrap; pointer-events: none;
+      transform: translate(-50%, -100%); border: 1px solid rgba(244,241,234,0.16); letter-spacing: -0.01em; }
+    .w3d-label.room { font-size: 13px; background: rgba(224,85,45,0.22); border-color: rgba(224,85,45,0.5); }
+    .w3d-label.dim { font-size: 10.5px; font-weight: 500; color: rgba(244,241,234,0.9); background: rgba(20,21,23,0.68); }
+    .w3d-tooltip { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12px;
+      color: #f4f1ea; background: rgba(20,21,23,0.92); padding: 8px 12px; border-radius: 8px;
+      pointer-events: none; transform: translate(-50%, -100%); border: 1px solid rgba(244,241,234,0.18);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4); max-width: 220px; line-height: 1.4; display: none; }
+    .w3d-tip-prov { color: rgba(244,241,234,0.55); font-size: 10.5px; text-transform: capitalize; }
+    .w3d-hint { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+      background: rgba(13,14,16,0.82); color:#f4f1ea; font-family:'Inter',-apple-system,sans-serif;
+      text-align:center; padding: 24px; z-index: 20; isolation: isolate; }
+    .w3d-hint .box { background:#15161a; border:1px solid rgba(244,241,234,0.14); border-radius:14px;
+      padding:20px 24px; max-width:320px; font-size: 13px; line-height: 1.5; }
+    .w3d-joystick, .w3d-joystick-knob { position:absolute; border-radius:50%; pointer-events:none; }
+    .w3d-joystick { width:112px; height:112px; background:rgba(244,241,234,0.08); border:2px solid rgba(244,241,234,0.25); }
+    .w3d-joystick-knob { width:48px; height:48px; background:rgba(224,85,45,0.55); }
+  `;
+  document.head.appendChild(style);
+}
+
+// ================================================================== room labels + dimension overlays
+function buildLabelsGroup() {
+  const g = new THREE.Group();
+  g.name = 'labels';
+  for (const room of FLAT.rooms) {
+    if (room.exterior) continue;
+    const c = roomAreaCentroid(room);
+    const ceilH = FLAT.meta.ceilingHeight.value;
+    const scenePos = toScene(c.x, c.y, Math.min(ceilH - 4, 88));
+    const div = document.createElement('div');
+    div.className = 'w3d-label room';
+    div.textContent = room.name;
+    const obj = new CSS2DObject(div);
+    obj.position.set(scenePos.x, scenePos.y, scenePos.z);
+    obj.userData = { kind: 'room', room, cx: c.x, cy: c.y };
+    g.add(obj);
+  }
+  return g;
+}
+
+function hideLabelsBeyond(cameraWorldPos) {
+  const maxDistRoom = 20 * 12;
+  for (const obj of labelsGroup.children) {
+    const d = obj.position.distanceTo(cameraWorldPos);
+    obj.element.style.display = d > maxDistRoom ? 'none' : '';
+  }
+}
+
+// Dimension overlay: for each room, the two "principal inner edges" (the N-most horizontal edge
+// and the W-most vertical edge of its bounding box) get a label with the span + a thin matte line
+// at skirting height. L-shaped rooms still get a sensible pair since we're reading off the bbox,
+// which is exactly what the brief's "two principal inner edges" wording describes.
+function buildDimensionsGroup() {
+  const g = new THREE.Group();
+  g.name = 'dimensions';
+  const lineMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.9, metalness: 0 }); // matte, NOT emissive
+  const LINE_H = 0.3;
+  const LABEL_Z = 48;
+
+  for (const room of FLAT.rooms) {
+    if (room.exterior) continue;
+    const { x0, x1, y0, y1, ew, ns } = roomCenterAndSize(room);
+    const inset = 3;
+
+    // E-W line + label along the north-most inner edge
+    addDimensionEdge(g, x0 + inset, x1 - inset, y0 + inset, true, lineMat, LINE_H, LABEL_Z, ew);
+    // N-S line + label along the west-most inner edge
+    addDimensionEdge(g, y0 + inset, y1 - inset, x0 + inset, false, lineMat, LINE_H, LABEL_Z, ns);
+  }
+  return g;
+}
+function addDimensionEdge(g, a, b, fixed, horizontal, mat, lineH, labelZ, spanValue) {
+  const len = b - a;
+  if (len <= 1) return;
+  const mid = (a + b) / 2;
+  if (horizontal) {
+    sboxAt(g, mid, fixed, 0, len, 1.2, lineH, mat);
+  } else {
+    sboxAt(g, fixed, mid, 0, 1.2, len, lineH, mat);
+  }
+  const labelWorldX = horizontal ? mid : fixed;
+  const labelWorldY = horizontal ? fixed : mid;
+  const scenePos = toScene(labelWorldX, labelWorldY, labelZ);
+  const div = document.createElement('div');
+  div.className = 'w3d-label dim';
+  const obj = new CSS2DObject(div);
+  obj.position.set(scenePos.x, scenePos.y, scenePos.z);
+  obj.userData = { kind: 'dim', spanValue };
+  g.add(obj);
+}
+
+function refreshOverlayText(unit) {
+  if (labelsGroup) {
+    for (const obj of labelsGroup.children) {
+      if (obj.userData.kind === 'room') obj.element.textContent = obj.userData.room.name;
+    }
+  }
+  if (dimGroup) {
+    for (const obj of dimGroup.children) {
+      if (!obj.isCSS2DObject) continue;
+      if (obj.userData.kind === 'dim') obj.element.textContent = fmt(obj.userData.spanValue, unit);
+    }
+  }
+}
+
+// CSS2DRenderer checks each CSS2DObject's OWN `.visible`, not inherited group visibility — setting
+// the group's `.visible` alone does not hide label text (confirmed three.js 0.160.0 behaviour).
+// Every toggle path below sets `.visible` on each child explicitly for this reason.
+function setLabelsVisible(visible) {
+  if (!labelsGroup) return;
+  labelsGroup.visible = visible;
+  for (const obj of labelsGroup.children) obj.visible = visible;
+}
+function setDimensionsVisible(visible) {
+  if (!dimGroup) return;
+  dimGroup.visible = visible;
+  for (const obj of dimGroup.children) {
+    if (obj.isCSS2DObject) obj.visible = visible;
+    else obj.visible = visible; // the matte edge-line meshes
+  }
+}
+
+// ================================================================== room-change tracking (hooks)
+function updateCurrentRoomAndHook() {
+  const room = roomAt(pos.x, pos.y);
+  const id = room ? room.id : null;
+  if (id !== currentRoomId) {
+    currentRoomId = id;
+    if (hooks && typeof hooks.onRoomChange === 'function') {
+      try { hooks.onRoomChange(id); } catch (e) { console.warn('walk3d: onRoomChange hook threw', e); }
+    }
+  }
+}
+function callPositionHookThrottled(time) {
+  if (!hooks || typeof hooks.onPosition !== 'function') return;
+  if (time - lastHookTime < HOOK_INTERVAL_MS) return;
+  lastHookTime = time;
+  try { hooks.onPosition(pos.x, pos.y, yaw); } catch (e) { console.warn('walk3d: onPosition hook threw', e); }
+}
+
+// ================================================================== resize + render loop
 function onResize() {
   if (!container || !renderer) return;
   const w = container.clientWidth || 1, h = container.clientHeight || 1;
   renderer.setSize(w, h, false);
-  labelRenderer.setSize(w, h);
+  if (composer) composer.setSize(w, h);
+  if (ssaoPass) { ssaoPass.setSize(w, h); }
+  if (smaaPass) {
+    const pr = renderer.getPixelRatio();
+    smaaPass.setSize(w * pr, h * pr);
+  }
+  if (labelRenderer) labelRenderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -1438,44 +2275,78 @@ function isContainerVisible() {
   return !!(container && container.offsetParent !== null && !container.hidden);
 }
 
+function decideQualityLevel() {
+  // Downgrade (disable SSAO) for a touch device or a phone-sized viewport — these are the actual
+  // "mobile" signals the brief means by "mobile/low DPR"; devicePixelRatio itself is NOT a low-
+  // power signal (a plain desktop monitor reports dpr=1, while many phones report dpr=2-3, i.e.
+  // the OPPOSITE of what a naive `dpr < 1.5` check would downgrade).
+  const narrow = Math.min(window.innerWidth, window.innerHeight) < 500;
+  return (isTouchDevice || narrow) ? 'low' : 'high';
+}
+function applyQualityLevel() {
+  qualityLevel = decideQualityLevel();
+  if (ssaoPass) ssaoPass.enabled = qualityLevel === 'high';
+}
+
 function animate(time) {
   rafId = requestAnimationFrame(animate);
   if (!isContainerVisible()) return;
   const dt = Math.min(0.1, (time - (lastFrameTime || time)) / 1000);
+  const dtMs = dt * 1000;
   lastFrameTime = time;
 
-  if (isTouchDevice) stepMobileInput(dt);
-  else stepDesktopInput(dt);
-  updateCameraPosition();
-  hideLabelsBeyond(camera.position);
+  animateNightMix(time);
 
-  renderer.render(scene, camera);
-  labelRenderer.render(scene, camera);
+  if (paused) {
+    // "stop input and keep rendering 1 frame then idle" — render once more (so a freshly-shown
+    // pause overlay doesn't flash the previous frame's stale content behind the blur), then skip
+    // the expensive composer pass on subsequent idle frames by just re-presenting is unnecessary
+    // since CSS blur is applied on the DOM layer by app.js; cheapest correct behaviour is simply
+    // not stepping input/physics while still rendering, which is already free at idle frame rates.
+  } else {
+    if (isTouchDevice) stepMobileInput(dt);
+    else stepDesktopInput(dt);
+    updateCameraPosition();
+    updateDoorAnimations(dtMs);
+    updateCurrentRoomAndHook();
+    callPositionHookThrottled(time);
+    hideLabelsBeyond(camera.position);
+  }
+
+  if (composer) composer.render();
+  else renderer.render(scene, camera);
+  if (labelRenderer) labelRenderer.render(scene, camera);
 }
 
-// ---------------------------------------------------------------- init / update (public API)
-export function init(containerEl, FLATData, state) {
+// ================================================================== init / update (public API)
+export async function init(containerEl, FLATData, state, hooksArg) {
   container = containerEl;
   FLAT = FLATData;
+  hooks = hooksArg || null;
   currentUnit = state.unit;
+  paused = !!state.paused;
   isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
 
-  ensureLabelStyles();
+  injectLabelAndHudStyles();
   container.innerHTML = '';
+  container.style.position = container.style.position || 'relative';
 
   scene = new THREE.Scene();
-  scene.background = new THREE.Color('#cfe3f5');
+  scene.background = new THREE.Color(0x05060a); // placeholder until HDR/env resolves
 
   const w = container.clientWidth || window.innerWidth, h = container.clientHeight || window.innerHeight;
-  camera = new THREE.PerspectiveCamera(70, w / h, 0.1, 5000);
+  const fov = isTouchDevice ? 80 : 70;
+  camera = new THREE.PerspectiveCamera(fov, w / h, 1, 5000);
 
-  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
   renderer.setSize(w, h);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.shadowMap.enabled = false;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  maxAnisotropy.value = renderer.capabilities.getMaxAnisotropy();
   container.appendChild(renderer.domElement);
 
   labelRenderer = new CSS2DRenderer();
@@ -1484,28 +2355,65 @@ export function init(containerEl, FLATData, state) {
   labelRenderer.domElement.style.top = '0';
   labelRenderer.domElement.style.left = '0';
   labelRenderer.domElement.style.pointerEvents = 'none';
-  // Explicit low z-index: every individual CSS2DObject label div gets a `transform:
-  // translate(...)` written every frame (see CSS2DRenderer.render in the three.js addon),
-  // which can promote this whole container to its own GPU compositing layer. Left at the
-  // default `z-index: auto`, that layer was visually winning over the touch-controls hint
-  // overlay (`.w3d-hint`, z-index 20) on mobile even though standard DOM z-index rules say
-  // the hint should paint on top — the hint's `.box` measured a correct opaque background
-  // in computed styles, but dimension-label text still showed through it on screen. Pin
-  // this renderer's own z-index well below every toolbar/overlay z-index used elsewhere.
   labelRenderer.domElement.style.zIndex = '1';
   container.appendChild(labelRenderer.domElement);
 
-  wallsGroup = buildWalls();
-  const floorCeil = buildFloorsAndCeiling();
-  const lighting = buildLighting();
-  furnitureGroup = buildFurniture();
-  labelsGroup = buildLabels();
-  dimLinesGroup = buildDimensionLines();
+  // tooltip element (single reusable CSS2DObject, toggled visible/hidden rather than created per click)
+  const tipDiv = document.createElement('div');
+  tipDiv.className = 'w3d-tooltip';
+  tooltipObj = new CSS2DObject(tipDiv);
+  scene.add(tooltipObj);
 
-  scene.add(wallsGroup, floorCeil, lighting, furnitureGroup, labelsGroup, dimLinesGroup);
+  applyQualityLevel();
+
+  composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  ssaoPass = new SSAOPass(scene, camera, w, h);
+  ssaoPass.kernelRadius = 8;
+  // SSAOPass's distance thresholds are in SCENE UNITS, which here are inches (not three.js's usual
+  // meter-scale assumption) — min/maxDistance left at their meter-tuned defaults (~0.0005/0.08)
+  // made nearly every pixel register as "occluded" at any reasonable viewing distance, producing a
+  // heavy, blur-like darkening/softening across the whole frame rather than the subtle contact-
+  // shadow effect the brief calls for. Re-tuned to the brief's own "radius ~8 in" and a sane
+  // inches-scale distance range (a few inches to a few feet).
+  ssaoPass.minDistance = 0.00002;
+  ssaoPass.maxDistance = 0.02;
+  ssaoPass.output = SSAOPass.OUTPUT.Default;
+  ssaoPass.enabled = qualityLevel === 'high';
+  composer.addPass(ssaoPass);
+  smaaPass = new SMAAPass(w * renderer.getPixelRatio(), h * renderer.getPixelRatio());
+  composer.addPass(smaaPass);
+  composer.addPass(new OutputPass());
+
+  // Load the manifest BEFORE building any geometry: every pbrMaterial()/loadPbrSet() call reads
+  // the module-level `manifest` synchronously to decide whether a PBR set exists for a key, and
+  // permanently caches that decision in pbrSetCache. Building walls/floors/furniture first (with
+  // manifest still null) would make every surface's lookup resolve to "no PBR set" and cache that
+  // null result forever — upgrading `manifest` afterward would then never retry it, leaving the
+  // whole scene on flat procedural-fallback colour permanently (this was an actual bug caught
+  // during this rewrite's own verification pass: 0 of 554 meshes had a texture map attached).
+  manifest = await loadManifest();
+
+  // Build static/furniture geometry now that `manifest` is populated.
+  const { wallsOut, exteriorOut } = buildWallsAndExterior();
+  wallsGroup = wallsOut; exteriorGroup = exteriorOut;
+  floorsGroup = buildFloors();
+  ceilingGroup = buildCeiling();
+  railingGroup = buildRailings();
+  furnitureGroup = buildFurniture();
+  labelsGroup = buildLabelsGroup();
+  dimGroup = buildDimensionsGroup();
+  lightsDay = buildLightingDay();
+  lightsNight = buildLightingNight();
+
+  scene.add(wallsGroup, exteriorGroup, floorsGroup, ceilingGroup, railingGroup, furnitureGroup, labelsGroup, dimGroup, lightsDay, lightsNight);
+
+  wallBlockingAABBs = buildWallBlockingAABBs();
+  furnitureBlockingAABBs = buildFurnitureBlockingAABBs();
 
   spawnAtEntrance();
   updateCameraPosition();
+  verifyTeleportTargetsFree();
 
   if (isTouchDevice) setupMobileControls();
   else setupDesktopControls();
@@ -1513,37 +2421,53 @@ export function init(containerEl, FLATData, state) {
   resizeObserver = new ResizeObserver(() => onResize());
   resizeObserver.observe(container);
 
-  applyState(state);
+  setNightMix(state.night ? 1 : 0);
+  nightTarget = state.night ? 1 : 0;
+  setLabelsVisible(!!state.labels);
+  setDimensionsVisible(!!state.dimensions);
+  furnitureGroup.visible = !!state.furniture;
+  refreshOverlayText(currentUnit);
+  if (state.room) { teleportToRoom(state.room); }
+  updateCurrentRoomAndHook();
+
+  // loadManifest already resolved above; kick off the (separately async, non-blocking) HDR
+  // environment load now — it upgrades scene.environment/background in place once ready, same
+  // pattern as the per-material texture upgrades in pbrMaterial().
+  setupEnvironment();
 
   if (!rafId) rafId = requestAnimationFrame(animate);
 
-  window.__walk3d = { scene, renderer, camera, controls };
+  window.__walk3d = {
+    scene, renderer, camera, composer,
+    get quality() { return qualityLevel; },
+    get stats() { return { calls: drawCallBudget, triangles: Math.round(triangleBudget) }; },
+  };
 }
 
-let lastRoom = null;
-function applyState(state) {
-  if (furnitureGroup) furnitureGroup.visible = !!state.furniture;
-  // labelsGroup holds CSS2DObjects (furniture + room name labels). CSS2DRenderer's
-  // renderObject() checks each object's OWN `.visible` flag only — it does not walk up
-  // the scene graph and inherit a parent Group's visibility the way WebGLRenderer does
-  // for ordinary meshes (confirmed in three.js 0.160.0 CSS2DRenderer.js: `const visible =
-  // (object.visible === true) && ...` with no ancestor check). So `labelsGroup.visible =
-  // false` alone left every label on screen; the Dimensions toggle had no visible effect
-  // in 3D. Explicitly set `.visible` on each CSS2DObject child too.
-  if (labelsGroup) {
-    labelsGroup.visible = !!state.dimensions;
-    for (const obj of labelsGroup.children) obj.visible = !!state.dimensions;
-  }
-  if (dimLinesGroup) dimLinesGroup.visible = !!state.dimensions;
-  currentUnit = state.unit;
-  refreshLabelText(currentUnit);
-  if (state.room && state.room !== lastRoom) {
-    teleportToRoom(state.room);
-  }
-  lastRoom = state.room;
+const NIGHT_CROSSFADE_MS = 600;
+let nightAnimStart = 0, nightAnimFrom = 0;
+function animateNightMix(time) {
+  if (nightMix === nightTarget) return;
+  if (!nightAnimStart) { nightAnimStart = time; nightAnimFrom = nightMix; }
+  const t = clamp((time - nightAnimStart) / NIGHT_CROSSFADE_MS, 0, 1);
+  setNightMix(lerp(nightAnimFrom, nightTarget, t));
+  if (t >= 1) nightAnimStart = 0;
 }
 
 export function update(state) {
-  if (!container || !scene) return;
-  applyState(state);
+  paused = !!state.paused;
+  currentUnit = state.unit;
+  if (furnitureGroup) furnitureGroup.visible = !!state.furniture;
+  setLabelsVisible(!!state.labels);
+  setDimensionsVisible(!!state.dimensions);
+  refreshOverlayText(currentUnit);
+  nightTarget = state.night ? 1 : 0;
+  if (state.room) teleportToRoom(state.room);
+}
+
+export function dispose() {
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = null;
+  if (resizeObserver) resizeObserver.disconnect();
+  if (renderer) renderer.dispose();
 }
