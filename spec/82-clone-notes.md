@@ -222,7 +222,17 @@ recipe constant below was ported unchanged, then converted to this file's inch w
   behavioural difference.
 - **Exact `#f1dc8c`-ish ceiling colour**: recipe itself flags this as "not independently
   confirmed" (spec/72 §9) — left at this engine's existing warm-white ceiling tint rather than
-  guessing a replacement for an unconfirmed recipe value.
+  guessing a replacement for an unconfirmed recipe value. **Resolved in spec/83's QA-v4 follow-up
+  (headless polish stage):** sampled directly from `Pictures/sample-website/*.png` (downscaled
+  1600px) instead of the unconfirmed recipe value. Brightest, least-AO-shadowed ceiling pixels
+  across Master_Bedroom/Kitchen_Foyer/Guest_Bedroom.png converge on ~`(195–202, 187–194, 174–181)`
+  — e.g. `(202,194,181)` near the Kitchen/Foyer light fixture. Those are rendered (lit + AO'd)
+  pixels, not a material hex, so the target material colour was back-solved using this engine's
+  own wall calibration from spec/83 §2 fix 1 (`#f6f3ec` material → `(196,191,184)` measured on
+  screen, a ~0.80x per-channel pixel/material ratio): `(202,194,181) / 0.80 ≈ (254,247,232)`.
+  Rounded to **`#fdf8ec`**, applied to `buildCeiling()`'s material in `src/engine/scene.js` —
+  brighter than the `#f6f3ec`-family wall paint (near-white, as the reference reads), not a
+  separate colour family.
 
 ### Verification (headless, this stage)
 `npm run build` — clean, zero errors, 1 chunk-size warning (pre-existing, unrelated to this

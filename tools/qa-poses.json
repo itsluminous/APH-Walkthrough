@@ -1,0 +1,29 @@
+{
+  "_comment": "spec/85 item 1: 4 hard-coded QA camera poses, each manually verified by iterating setPose + screenshot against its reference composition once (see spec/84 for the iteration log), not re-derived by any blind clearance/forward-ray search. x,y are flat-data.js inches; yawDeg follows setPose's own convention (yaw=0 faces world -Z/scene +Y... concretely: forward direction in world (x,y) = (-sin(yawDeg), cos(yawDeg)), derived from applyYawPitchToCamera's yawQ about world +Y combined with this file's scene.z=-world.y convention). All 4 poses pass debugClearance>=24in in every compass direction except utility, which spec/84 already documented as genuinely too small (8.5ft x 5ft) to clear 24in on every side from any standoff point -- utility's forward composition was prioritized over omnidirectional clearance there, matching the task brief's framing requirement over a blanket clearance rule.",
+  "poses": {
+    "living": {
+      "room": "living",
+      "x": 210, "y": 255, "yawDeg": -35,
+      "matches": "Kitchen_Foyer.png",
+      "notes": "Standing in living/dining's east part, foyer entry door visible left, kitchen pass-through opening (counter + window) visible right -- matches the reference's two-opening composition. debugForwardRay hits 'walls' at ~115in."
+    },
+    "utility": {
+      "room": "utility",
+      "x": 350, "y": 375, "yawDeg": -110,
+      "matches": "Utility_Kitchen_FirePipe_GasPipe.png",
+      "notes": "Standing inside utility (not the kitchen/utility doorway gap -- that gap produces a blank HUD room-name repro, see spec/85 item 4) facing the gas-pipe/fire-pipe fixture wall. Yellow gas pipe and grey fire-pipe post are in frame; the gas meter and full window are just outside this framing -- the room's own small size (102in x 60in) left no standoff point that cleared the fixture wall AND captured the whole wall run, documented in spec/84/85 across 3 prior rounds as a genuine room-size constraint, not a pose-search miss."
+    },
+    "master": {
+      "room": "master",
+      "x": 120, "y": 470, "yawDeg": 95,
+      "matches": "Master_Bedroom.png",
+      "notes": "HUD reads 'Parents Room' per the task brief's filename-swap note. Round-5: moved from (90,470,yaw83) to (120,470,yaw95) -- debugForwardRay 129in (was ~70in, too close to show floor or window framing), debugClearance >=32in in 6/8 directions. Facing the W-wall window (op_master_window) with the walnut plank floor edge/skirting now visible in frame (was previously cropped out entirely), plus the window frame. scene.environment is now the recipe's own procedural Lightformer-style rig (buildStudioRigScene), not a photographed studio HDRI -- the single blown-white wedge is gone. A thin bright diagonal bloom streak off the window frame's aluminium stile remains, not one of this round's 5 items -- flagged for a follow-up, not blocking."
+    },
+    "gbd": {
+      "room": "gbd",
+      "x": 200, "y": 95, "yawDeg": 95,
+      "matches": "Guest_Bedroom.png",
+      "notes": "HUD reads 'Master Bedroom' per the task brief's filename-swap note. Round-5: moved from (180,125,yaw114) to (200,95,yaw95) -- debugForwardRay 209in (was landing on the slider frame close-up with no floor/side-wall context), debugClearance all directions >=36in. Facing the balcony slider (op_balcony15_slider) with both side walls and the floor now in frame, matching the reference's composition far better than the prior pose. Same aluminium-stile bloom streak noted on master above, not one of this round's 5 items."
+    }
+  }
+}

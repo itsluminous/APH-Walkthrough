@@ -6,7 +6,10 @@ import { init as init3d, update as update3d } from './engine/scene.js';
 import { createMinimap } from './data/minimap.js';
 import { UNITS, UNIT_LABEL } from './data/units.js';
 
-const STORAGE_KEY = 'aph-viewer-v2';
+// v3: default interior/furniture to OFF (bare shell first, matching the reference's empty-flat
+// screenshots) — bumped so a saved v2 state (interior:true/furniture:true) from before this
+// change doesn't silently override the new default for existing visitors.
+const STORAGE_KEY = 'aph-viewer-v3';
 
 // ---------------------------------------------------------------- state schema
 // view:        '3d' | '2d'        — which full-screen surface is active. '3d' always stays mounted;
@@ -24,8 +27,11 @@ const STORAGE_KEY = 'aph-viewer-v2';
 const DEFAULT_STATE = {
   view: '3d',
   paused: true,
-  interior: true,
-  furniture: true,
+  // Bare shell by default (reference's own empty-flat screenshots): structure (walls, doors,
+  // windows, switchboards, pipes, WC/shower) is always on regardless of these two; interior/
+  // furniture are opt-in via the I/F keys or Settings rows.
+  interior: false,
+  furniture: false,
   dimensions: false,
   labels: false,
   night: false,

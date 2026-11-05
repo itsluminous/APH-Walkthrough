@@ -1,8 +1,22 @@
 {
   "_comment": "Semantic texture/HDRI keys for the APH walkthrough. All assets are CC0, sourced from Poly Haven (polyhaven.com) at 1k resolution. uvRepeatInches is the physical tile/plank size to divide world-unit (inch-based) UVs by, so textures tile at real-world scale instead of stretching across a wall/floor. 'cream' is intentionally procedural (null) -- no CC0 match close enough to a plain cream matte finish was found in the Poly Haven catalog as of this fetch.",
   "floorTile": {
+    "polyhavenName": "large_floor_tiles_02",
+    "description": "spec/85 item 5 fix: the recipe JSON's own gtile entry marks its texture source as 'VO.woodD-family? (granite look via n texture repeat.set(1/ik,1/ik))' -- the '?' is the recipe author's own uncertainty, and spec/82's prior swap to laminate_floor_02 (mean diffuse RGB ~155,128,100, same warm-wood tone as oak_veneer_01) took that guess as settled fact. It renders every tile room as warm brown, contradicting flat-data.js's own floorFinish text ('grey large-format tile') and the reference screenshots. Reverted to large_floor_tiles_02 (neutral grey, mean diffuse RGB ~117,118,115), the asset this key used before that swap, which actually matches 'grey large-format tile'. laminate_floor_02 is kept under its own 'floorLaminateWood' key below in case a future round finds a real use for it, but it is no longer wired to any room.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/large_floor_tiles_02",
+    "maps": {
+      "diffuse": "textures/large_floor_tiles_02/large_floor_tiles_02_diff_1k.jpg",
+      "normal": "textures/large_floor_tiles_02/large_floor_tiles_02_nor_gl_1k.jpg",
+      "arm": "textures/large_floor_tiles_02/large_floor_tiles_02_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl -- Y+ up, matches three.js default)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 24
+  },
+  "floorLaminateWood": {
     "polyhavenName": "laminate_floor_02",
-    "description": "Recipe-confirmed texture (spec/72-reference-recipe.md Sec.3): the ONLY floor PBR set the reference bundle fetches besides oak_veneer_01 -- used here for living/dining/foyer/kitchen tile floors in place of the previous large_floor_tiles_02 stand-in, matching the reference parameter-for-parameter.",
+    "description": "Unused by any room as of spec/85 item 5 -- kept available (previously wired to the 'floorTile' key, which it visually mismatched; see that key's note) in case a future round wants a second wood variant distinct from oak_veneer_01/walnut_veneer.",
     "license": "CC0",
     "sourceUrl": "https://polyhaven.com/a/laminate_floor_02",
     "maps": {
@@ -13,6 +27,20 @@
     "normalFormat": "OpenGL (nor_gl -- Y+ up, matches three.js default)",
     "armChannels": "R=AO, G=Roughness, B=Metalness",
     "uvRepeatInches": 24
+  },
+  "stoneTile": {
+    "polyhavenName": "granite_tile",
+    "description": "spec/85 item 5: balconies (balcony3/balcony15) and utility need a stone finish per flat-data.js floorFinish ('brown-grey stone tile'/'dark grey anti-skid tile'), distinct from the interior 'grey large-format tile' (floorTile). Reuses the already-downloaded granite_tile set (previously only used for countertops) rather than fetching a new asset.",
+    "license": "CC0",
+    "sourceUrl": "https://polyhaven.com/a/granite_tile",
+    "maps": {
+      "diffuse": "textures/granite_tile/granite_tile_diff_1k.jpg",
+      "normal": "textures/granite_tile/granite_tile_nor_gl_1k.jpg",
+      "arm": "textures/granite_tile/granite_tile_arm_1k.jpg"
+    },
+    "normalFormat": "OpenGL (nor_gl -- Y+ up, matches three.js default)",
+    "armChannels": "R=AO, G=Roughness, B=Metalness",
+    "uvRepeatInches": 18
   },
   "floorWood": {
     "polyhavenName": "oak_veneer_01",

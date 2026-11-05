@@ -226,3 +226,20 @@ also nets out passage/corridor rounding this model keeps as explicit floor.)
    suites + lofts + returns + dressers + mirrors + consoles, kids nook/wardrobe/loft, master
    wardrobe/loft/return/dresser/mirror/bed, and all 4 AC units) was already present; nothing else was
    missing.
+
+## 9. Round-6 ambiguity resolution: utility `openToSky` (boolean inference, not a measured number)
+
+Flipped `utility`'s `openToSky` from `true` to `false` in `flat-data.js`. This is a **boolean
+inference call**, not a dimension change — no polygon, wall, or opening coordinate was touched.
+
+Prior basis (`true`): spec/40's model-flat utility photo (07.Utility), a *different, similar but
+not identical* unit, whose S wall reads as a parapet with an open ventilator gap above it.
+
+Superseding evidence: `Pictures/sample-website/Utility_Kitchen_FirePipe_GasPipe.png` — the
+reference screenshot for THIS flat's own utility room (not the model flat) — shows a plain,
+continuous, evenly-lit flat ceiling overhead and a closed glazed sliding window on the far wall,
+with no sky or parapet gap visible anywhere in frame. A same-room reference photo is strictly
+stronger evidence than a different-unit model-flat photo for a boolean (ceiling: yes/no)
+question, so it wins. The room's own openings (`op_utility_slider`, `op_utility_small_window`)
+were already modeled as closed glazed windows, not an open parapet — consistent with the
+corrected `false` value and requiring no further opening/geometry edit, only the ceiling-gen flag.

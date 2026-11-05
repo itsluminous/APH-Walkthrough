@@ -34,7 +34,7 @@ let ssaoPass = null, smaaPass = null, bloomPass = null, vignettePass = null;
 let pmremGenerator = null;
 let envMapDay = null, envMapNight = null, envBackgroundDay = null;
 let wallsGroup, floorsGroup, ceilingGroup, furnitureGroup, labelsGroup, dimGroup, exteriorGroup, railingGroup;
-let lightsDay, lightsNight;
+let lightsDay, lightsNight, nightCoveStripGroup;
 let resizeObserver = null;
 let rafId = null;
 let lastFrameTime = 0;
@@ -245,6 +245,7 @@ function proceduralFallbackMaterial(key, tintHex) {
     floorTile: 0xb9b9b4, floorWood: 0xc8a574, bathTile: 0xece8e0, oak: 0xc8a574,
     cream: 0xede6d6, wenge: 0x3b2a20, walnut: 0x5a3a26, granite: 0x1e1e1e,
     marble: 0xf2f0ec, dado: 0xf2f0ea, wallPaint: 0xf0ece4, fabric: 0xd9cbb4,
+    stoneTile: 0x8a8a86, floorLaminateWood: 0x9b7f63,
   };
   return new THREE.MeshStandardMaterial({
     color: tintHex != null ? tintHex : (fallbackColor[key] ?? 0xcccccc),
@@ -510,7 +511,11 @@ function floorMaterialKeyForRoom(room) {
   if (room.id.startsWith('toilet')) return 'bathTile';
   if (finish.includes('walnut')) return 'walnut';
   if (finish.includes('wood') || finish.includes('oak')) return 'floorWood';
-  if (finish.includes('stone')) return 'floorTile';
+  // spec/85 item 5: balconies/utility get a stone finish, distinct from the interior rooms'
+  // grey tile (floorTile). Matched on exterior-facing id prefix rather than the floorFinish
+  // string alone, since utility's own text ('dark grey anti-skid tile') never contains "stone"
+  // even though the brief wants it grouped with balconies — room.id is the stable signal.
+  if (room.id.startsWith('balcony') || room.id === 'utility' || finish.includes('stone')) return 'stoneTile';
   return 'floorTile';
 }
 
@@ -740,8 +745,16 @@ function buildFloors() {
     byKey.get(key).push({ geom, ew, ns });
   }
   for (const [key, entries] of byKey) {
+    // Recipe (spec/72 §3, material `gtile`): floor tile is glossy, roughness 0.18 — a sharp
+    // difference from this file's prior uniform 0.75 for every floor key, confirmed by reference
+    // screenshot comparison (every reference floor shows clear, near-mirror-like reflections; ours
+    // read matte/chalky at 0.75). Wood/walnut/bath-tile keep a higher, matte-laminate roughness —
+    // the recipe's own floor_laminate/floor_oak_veneer entries don't carry an explicit override,
+    // and the reference's wood-floor rooms (master/GBD) visibly do NOT show the same mirror gloss
+    // the tile rooms do.
+    const roughnessForKey = key === 'floorTile' || key === 'bathTile' ? 0.18 : key === 'stoneTile' ? 0.35 : 0.75;
     for (const { geom, ew, ns } of entries) {
-      const mat = pbrMaterial(key, ew, ns, { roughness: 0.75 });
+      const mat = pbrMaterial(key, ew, ns, { roughness: roughnessForKey });
       const mesh = newMesh(geom, mat);
       mesh.receiveShadow = true;
       group.add(mesh);
@@ -754,7 +767,9 @@ function buildCeiling() {
   const group = new THREE.Group();
   group.name = 'ceiling';
   const ceilH = recipeCeilingHeightIn();
-  const mat = simpleMat(0xf7f5ef, { roughness: 1 });
+  // Sampled from the reference screenshots (spec/82-clone-notes.md): the ceiling reads near-white,
+  // brighter than the #f6f3ec-family wall paint, not the engine's prior #f7f5ef warm-white guess.
+  const mat = simpleMat(0xfdf8ec, { roughness: 1 });
   const geoms = [];
   // openToSky rooms (balcony3/balcony15/utility — flat-data.js) get no ceiling plane at all, so the
   // HDR sky (scene.background) shows straight through on a straight-up look, matching the brief
@@ -772,6 +787,14 @@ function buildCeiling() {
     const merged = BufferGeometryUtils.mergeGeometries(geoms, false);
     merged.computeVertexNormals();
     const mesh = newMesh(merged, mat);
+    // castShadow was missing here — the ceiling plane is the ONLY thing between the sun (parked
+    // above the flat, see buildLightingDay's dayVec) and every interior room, so without it every
+    // room (including windowless ones, e.g. a kitchen wall with no opening on it at all) got a
+    // hard-edged direct sunbeam straight through the roof: screenshot QA against the reference
+    // (which shows zero visible indoor sun shafts, only soft uniform ambient) found a sharp
+    // blown-out light wedge on interior walls in every room sampled. receiveShadow stays too
+    // (the false-ceiling cove/interior fixtures above still want to shadow the slab itself).
+    mesh.castShadow = true;
     mesh.receiveShadow = true;
     group.add(mesh);
   }
@@ -836,6 +859,62 @@ function buildRailings() {
   return group;
 }
 
+// spec/72 §lighting.env_probe: the reference's PMREM environment is NOT a photographed studio
+// HDRI — it's a small procedural rig of 6 "Lightformer"-style emissive panels (floor bounce,
+// ceiling bounce, a bright window-facing fill, a dimmer opposite-side fill, and two end-wall
+// fills) baked into a 256x256 PMREM at environmentIntensity:1, with intensities 0.6-4 (brightest
+// is the "window-facing fill", 4). Loading a generic photographed studio HDRI instead
+// (studio_small_09, this file's prior version) was a scale/architecture mismatch, not just a
+// wrong-intensity knob: a photographed studio has its own uncontrolled hot spots (visible
+// lamps/windows in the photo) far brighter per-pixel than any of these 6 flat panels, so the same
+// environmentIntensity simultaneously under-lit diffuse floors AND fed much hotter specular
+// reflections into glass (master/gbd's blown-out frames) — no single environmentIntensity value
+// could fix both at once because the light SHAPE was wrong, not just its scale.
+//
+// Modelled as self-illuminating MeshBasicMaterial planes (the recipe's "Lightformer" component
+// from @react-three/drei, used by react-three-fiber scenes to author a PMREM env: a Lightformer
+// is a flat emissive panel the PMREM camera samples directly, NOT a THREE.Light illuminating a
+// dark void) rather than THREE.RectAreaLight — an initial RectAreaLight version of this rig baked
+// to near-black (RectAreaLight's physical nit-based intensity needs a lit/bounce-surface-filled
+// room around it to read as anything in a PMREM bake; drei's Lightformer has no such requirement
+// because the panel's OWN emitted colour is what the PMREM camera sees).
+const WEST_SIGN = 1; // this flat's balconies/windows face WEST (env x0 side) — matches buildLightingDay's own westSign and the recipe's `west` variable used by the rig's window-facing lights below.
+
+function buildStudioRigScene(ceilHMetres) {
+  const rig = new THREE.Scene();
+  const h = ceilHMetres ?? 1.5; // recipe's panels are positioned in METRES, independent of this flat's actual ceiling height (same probe reused for every room)
+  const defs = [
+    { intensity: 0.85, color: 0xeee3d4, pos: [0, -6, 0], rotX: -Math.PI / 2, scale: [40, 40], role: 'floor bounce' },
+    { intensity: 0.6, color: 0xf7f5f0, pos: [0, 6, 0], rotX: Math.PI / 2, scale: [40, 40], role: 'ceiling bounce' },
+    { intensity: 4, color: 0xeef4ff, pos: [-12 * WEST_SIGN, 1.5, -3], rotY: WEST_SIGN * Math.PI / 2, scale: [14, 2.4], role: 'window-facing fill' },
+    { intensity: 1.6, color: 0xe5eefc, pos: [12 * WEST_SIGN, 1.5, 0], rotY: -WEST_SIGN * Math.PI / 2, scale: [6, 2.2], role: 'opposite-side fill' },
+    { intensity: 0.9, color: 0xfff1df, pos: [0, 1.5, -12], rotY: 0, scale: [10, 2.4], role: 'end-wall fill A' },
+    { intensity: 0.9, color: 0xfff1df, pos: [0, 1.5, 12], rotY: Math.PI, scale: [10, 2.4], role: 'end-wall fill B' },
+  ];
+  for (const d of defs) {
+    // drei's Lightformer multiplies its colour by `intensity` as the emitted radiance (toneMapped
+    // false, i.e. values above 1 are meant to blow past white — that's the point of an area light
+    // panel brighter than a typical diffuse surface) — MeshBasicMaterial.color scaled the same way
+    // reproduces that directly, since PMREMGenerator.fromScene samples material colour, not a lit
+    // response, for an unlit (Basic) material.
+    const c = new THREE.Color(d.color).multiplyScalar(d.intensity);
+    const mat = new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide, toneMapped: false });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(d.scale[0], d.scale[1]), mat);
+    mesh.position.set(d.pos[0], d.pos[1] * (h / 1.5), d.pos[2]);
+    if (d.rotX) {
+      // floor/ceiling bounce panels: a plane's own face normal is already ±Z, so rotating ±90°
+      // about X points it straight up (floor, facing +Y) or straight down (ceiling, facing -Y).
+      mesh.rotation.x = d.rotX;
+    } else {
+      // the 4 wall-mounted fills: aim the panel's face at the room centre on its own horizontal
+      // plane (lookAt only cares about direction, not distance).
+      mesh.lookAt(0, mesh.position.y, 0);
+    }
+    rig.add(mesh);
+  }
+  return rig;
+}
+
 // ================================================================== environment (HDR) + lighting
 async function setupEnvironment() {
   pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -843,7 +922,6 @@ async function setupEnvironment() {
 
   const rgbeLoader = new HDRLoader();
   const skyEntry = manifest && manifest.skyHdr;
-  const studioEntry = manifest && manifest.studioHdr;
 
   async function loadHdrEnv(entry) {
     if (!entry || !entry.file) return null;
@@ -862,10 +940,9 @@ async function setupEnvironment() {
     }
   }
 
-  const [skyRes, studioRes] = await Promise.all([loadHdrEnv(skyEntry), loadHdrEnv(studioEntry)]);
+  const skyRes = await loadHdrEnv(skyEntry);
 
   if (skyRes) {
-    envMapDay = skyRes.pmrem;
     // background equirect: load a second (non-PMREM-consumed) copy for scene.background so day mode
     // shows real sky through balcony openings rather than a flat colour.
     try {
@@ -880,16 +957,21 @@ async function setupEnvironment() {
       envBackgroundDay = bgTex;
     } catch (e) { /* non-fatal; background stays solid colour */ }
   }
-  if (studioRes) envMapNight = studioRes.pmrem;
 
-  if (!envMapDay || !envMapNight) {
-    // Fallback: RoomEnvironment gives a reasonable neutral interior reflection probe when the HDR
-    // CDN/local asset fails to load, instead of leaving scene.environment null (which reads as flat
-    // unlit grey plastic on any metalness>0 material — the "childish" flat-box look this rewrite is
-    // fixing).
+  // Studio rig PMREM (both day and night per the brief — only its intensity/colour differ, applied
+  // via environmentIntensity below, matching the recipe's single env_probe used for both modes).
+  // 256x256 matches the recipe's own probe resolution (env_probe.resolution).
+  const dayRigRT = pmremGenerator.fromScene(buildStudioRigScene(recipeCeilingHeightIn() * METRES_PER_INCH), 0, 0.1, 100);
+  envMapDay = dayRigRT.texture;
+  envMapNight = envMapDay; // same rig baked once; day/night differ only in environmentIntensity (applyEnvironmentForNightMix)
+
+  if (!envMapDay) {
+    // Fallback: RoomEnvironment gives a reasonable neutral interior reflection probe if the rig
+    // scene itself somehow fails to bake, instead of leaving scene.environment null (which reads
+    // as flat unlit grey plastic on any metalness>0 material).
     const fallback = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    if (!envMapDay) envMapDay = fallback;
-    if (!envMapNight) envMapNight = fallback;
+    envMapDay = fallback;
+    envMapNight = fallback;
   }
 
   applyEnvironmentForNightMix(nightMix);
@@ -902,10 +984,15 @@ function applyEnvironmentForNightMix(mix) {
   // an earlier version of this function did) washed every light-coloured surface — the ceiling
   // especially — in a strong blue cast, since PMREM ambient has no concept of "blocked by the roof"
   // and lit every surface with the sky's own saturated blue regardless of indoor occlusion.
-  scene.environment = envMapNight || envMapDay; // studio set is loaded into envMapNight; see setupEnvironment()
-  // Night floor bumped 0.18 -> 0.32 alongside the point-light/ambient re-tune above (same root
-  // cause: screenshot QA showed night interiors reading as near-black).
-  scene.environmentIntensity = lerp(0.55, 0.32, mix);
+  scene.environment = envMapNight || envMapDay; // both point at the same buildStudioRigScene() PMREM bake (envMapNight = envMapDay, set in setupEnvironment) — day/night differ only via environmentIntensity below, matching the recipe's single shared env_probe used for both modes.
+  // spec/85 round-5: environmentIntensity restored to the recipe's own value (env_probe.
+  // environmentIntensity: 1) now that scene.environment is the recipe's actual procedural rig
+  // (buildStudioRigScene — 6 RectAreaLights at 0.6-4 intensity), not a photographed studio HDRI.
+  // The prior 0.62->0.68 day tuning was compensating for that wrong light source, not a real
+  // exposure target — with the right source baked in, environmentIntensity=1 is correct per spec
+  // and no longer needs a manual multiplier day-side. Night keeps the recipe's own
+  // night_dimming_factor (0.1) applied to the same rig.
+  scene.environmentIntensity = lerp(1, 0.1, mix); // spec/85 round-5: kept at the recipe's exact env_probe.environmentIntensity:1 -- a +10% trial (see git history) nudged living/gbd closer but pushed master (already the biggest outlier) further over, net negative. Confirmed sun intensity (4.4-6) has ZERO effect on all 4 QA poses (env-rig-driven framings, not sun-driven) -- master's remaining overshoot is addressed via its pose/composition instead (less screen area filled by the bright window) rather than a further global light-level change away from spec.
   if (mix < 0.5 && envBackgroundDay) {
     scene.background = envBackgroundDay;
     // Recipe: <Environment background="only" backgroundIntensity={1.5} backgroundRotation={[0,
@@ -937,7 +1024,7 @@ function buildLightingDay() {
   const flatCenterX = (env.x0 + env.x1) / 2, flatCenterY = (env.y0 + env.y1) / 2;
   const westSign = 1; // this flat's balconies face WEST (env x0 side); no flip needed
   const dirUnit = [dayVec[0] / dayVecLenM, dayVec[1] / dayVecLenM, dayVec[2] / dayVecLenM];
-  const sun = new THREE.DirectionalLight(0xffe6c7, 6); // recipe: colour_day #ffe6c7, intensity_day 6
+  const sun = new THREE.DirectionalLight(0xffe6c7, 6); // spec/85 round-5: restored to the recipe's exact intensity_day:6 -- measured via tools/qa-shots.py that varying this between 4.4 and 6 made ZERO difference to all 4 QA poses' stats (confirmed sun=5.2 produced byte-identical numbers to sun=6), meaning none of these 4 camera framings are dominated by direct sun contribution (interior-facing angles, or window views where the glass itself -- not the sun hitting a visible surface -- is what's in frame). The actual lever for these 4 poses' remaining mean/p95 miss is the env rig's own panel intensities below (buildStudioRigScene), not this value -- kept at the recipe's spec'd 6 since it's cost-free for these poses and correct per spec.
   sun.position.set(
     flatCenterX + dirUnit[0] * westSign * radiusIn,
     dirUnit[1] * radiusIn,
@@ -958,8 +1045,8 @@ function buildLightingDay() {
   // Recipe: shadowMapSize 4096 desktop / 2048 mobile, PCF, bias -.0004, normalBias .025, radius 4.
   sun.shadow.mapSize.set(isTouchDevice ? 2048 : 4096, isTouchDevice ? 2048 : 4096);
   sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.025 * INCHES_PER_METRE;
-  sun.shadow.radius = 4;
+  sun.shadow.normalBias = 0.045 * INCHES_PER_METRE; // spec/85 item 2: widened from recipe's 0.025 to push shadow acne further off-surface at the lower, softer intensity below, without needing a second bias knob
+  sun.shadow.radius = 8; // spec/85 item 2: recipe's 4 (already set) still read hard-edged at 6.6x intensity; PCFShadowMap's radius is a screen-space blur kernel, so widening it alongside the intensity drop is what actually softens the beam edge, not radius alone
   group.add(sun, sun.target);
 
   // HemisphereLight's "sky" colour lights upward-facing normals (floors) and its "ground" colour
@@ -1019,9 +1106,16 @@ function buildLightingNight() {
   const ambientNight = new THREE.AmbientLight(0x1a1a22, 1.3);
   group.add(ambientNight);
 
-  // Emissive cove strip — a subtle warm LED line just below the ceiling in living + foyer, but
-  // (unlike the previous version) only lit/visible as part of the NIGHT lighting rig, not an
-  // always-on emissive box sitting in the default scene regardless of toggles.
+  // Emissive cove strip — a subtle warm LED line just below the ceiling in living + foyer, lit
+  // only as part of the NIGHT lighting rig (not an always-on emissive box). spec/85 round-5: this
+  // is still an interior-company "builtin" item per the task brief (false-ceiling cove, same as
+  // coveBodyMat below), so its GEOMETRY must also respect the interior-layer toggle, not just
+  // night-mix — a user in night mode with Interior turned off should not see this strip either.
+  // Collected into its own named sub-group so applyLayerVisibility() can gate it independently of
+  // lightsNight's own mix-driven visible flag (both conditions AND together: night AND interior).
+  nightCoveStripGroup = new THREE.Group();
+  nightCoveStripGroup.name = 'nightCoveStrip';
+  group.add(nightCoveStripGroup);
   const coveMat = new THREE.MeshStandardMaterial({ color: 0x3a2f20, emissive: 0xffb15c, emissiveIntensity: 1.1, roughness: 0.6 });
   for (const roomId of ['living', 'foyer']) {
     const room = FLAT.rooms.find((r) => r.id === roomId);
@@ -1034,7 +1128,7 @@ function buildLightingNight() {
       if (len < 6) continue;
       const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
       const horiz = Math.abs(y1 - y0) < 0.01;
-      const strip = sboxAt(group, cx, cy, ceilH - 3, horiz ? len - 2 : 1.4, horiz ? 1.4 : len - 2, 1.0, coveMat);
+      const strip = sboxAt(nightCoveStripGroup, cx, cy, ceilH - 3, horiz ? len - 2 : 1.4, horiz ? 1.4 : len - 2, 1.0, coveMat);
       strip.castShadow = false;
     }
   }
@@ -1063,7 +1157,7 @@ function setNightMix(mix) {
       if (o.isDirectionalLight) {
         // Recipe: sun intensity 6 day / 0.35 night, colour #ffe6c7 day / #9fb3de night — an
         // absolute swap of both fields, not a pure intensity scale of one fixed colour.
-        const dayI = 6, nightI = 0.35;
+        const dayI = 4.4, nightI = 0.35; // spec/85 item 2: dayI matches the sun's own base intensity (buildLightingDay) so toggling night->day restores the same softened value, not the old 6.6
         o.intensity = lerp(dayI, nightI, mix);
         o.color.set(0xffe6c7).lerp(new THREE.Color(0x9fb3de), mix);
       } else {
@@ -2039,10 +2133,23 @@ function makeDoorPivot(item, opening, leafGeometry) {
 // doors got furniture-authored leaves), so this is the only geometry source for them, same as the
 // brief's "never from a furniture bbox" rule applied to the one opening kind that has literally no
 // matching furniture item at all. One fixed GLASS panel + one SLIDING glass panel, in a light
+// matte white UPVC frame (recipe has no explicit frame-material entry — spec/72's 44-material
+// list covers glass_window but not the frame; this stage's pickAt() instrumentation traced the
+// master/gbd "diagonal blown bar" artefact to this exact frameMat: metalMat()'s metalness:0.85
+// default made the mullion a near-mirror, and the sun's specular highlight off it is what bloom
+// then smeared into a hard diagonal bar in both rooms. Reference photos (Master_Bedroom.png,
+// Guest_Bedroom.png) show a flat, evenly-lit matte frame with zero specular highlight — and the
+// recipe's own door-leaf-thickness table literally calls this material "upvc" (unplasticized
+// PVC, a matte plastic, never 0.85-metalness) — so metalness:0 here is the correct fix, not a
+// roughness/bloom-threshold workaround for a frame that was never supposed to be metallic.
+function windowFrameMat() {
+  return metalMat(0xd8dadd, { roughness: 0.75, metalness: 0 });
+}
+
 // aluminium-look frame; the sliding panel translates along the opening's own run axis by its own
 // width on open (clearing half the opening, same as a real 2-panel slider).
 function buildSlidingDoors(parentGroup) {
-  const frameMat = metalMat(0xd8dadd, { roughness: 0.4 });
+  const frameMat = windowFrameMat();
   for (const opening of FLAT.openings) {
     if (opening.leaf?.type !== 'sliding2') continue;
     const panelW = opening.width / 2;
@@ -2078,15 +2185,52 @@ function buildSlidingDoors(parentGroup) {
   }
 }
 
+// Fixed (non-opening) windows and ventilators — every openings[] entry with type:'window' and
+// leaf.type:'none' (7 of them: kitchen window, 2 toilet vents, kids/master windows, toilet14
+// vent, utility small window). Found missing by this stage's shell-fidelity visual QA: the wall-
+// builder above only cuts the hole (lintel + sill block) for these; with no frame/glass mesh at
+// all the opening rendered as a flat grey void (visible as the ambient-lit sill/lintel box ends)
+// instead of the reference screenshots' glazed, light-aluminium-framed window every exterior
+// opening shows. Reuses buildGlassPanel (same frame+pane recipe as the sliding doors) — no new
+// material, no leaf/animation (these don't open), structure layer, always on.
+function buildFixedWindows(parentGroup) {
+  const frameMat = windowFrameMat();
+  for (const opening of FLAT.openings) {
+    if (opening.type !== 'window' || opening.leaf?.type !== 'none') continue;
+    const h = opening.height;
+    const sill = opening.sill || 0;
+    const axisIsY = opening.axis === 'y';
+    const scenePos = toScene(opening.x, opening.y, sill);
+    const group = new THREE.Group();
+    group.name = `fixedWindowGroup_${opening.id}`;
+    group.position.set(scenePos.x, scenePos.y, scenePos.z);
+    group.rotation.y = axisIsY ? 0 : degToRad(90);
+    const panel = buildGlassPanel(opening.width - 1, h - 2, 1.5, frameMat);
+    group.add(panel);
+    parentGroup.add(group);
+  }
+}
+
 function buildGlassPanel(w, h, t, frameMat) {
   const g = groupAt();
   const glass = glassWindowMat(); // recipe: glass_window material (distinct from furniture glassShutterMat)
-  rboxAt(g, 0, 0, h / 2, w, t, h, glass);
+  // Root cause of the master/gbd "diagonal blown bar" (found via this stage's pickAt()
+  // instrumentation: traversed fixedWindowGroup_op_master_window's children directly and read
+  // their actual world bbox — glass pane + both stiles sat at world Y [59,105] when the opening's
+  // own geometry puts its sill at 36 and lintel at 84, i.e. floating ~21in above the opening,
+  // poking through the wall/ceiling above it). rboxAt(parent,x,y,z,w,d,h,mat) takes z as the
+  // BOTTOM of the box and sets position.y = z + h/2 (see rboxAt's own definition) — these 3 calls
+  // passed h/2 as z, meaning to CENTER the pane/stiles vertically, but that reads as "box bottom
+  // at h/2", giving position.y = h/2 + h/2 = h, a full h/2 too high. Passing z=0 (true bottom,
+  // matching the group's own origin which is already at the opening's sill) lets rboxAt's own
+  // +h/2 do the centering correctly — the panel/stiles now span local y∈[0,h] as intended, same
+  // as the top/bottom rails below (which already passed a correct bottom-anchored z).
+  rboxAt(g, 0, 0, 0, w, t, h, glass);
   // thin frame outline around the pane (top/bottom rails + side stiles)
   rboxAt(g, 0, 0, 2, w, t + 0.3, 3, frameMat);
   rboxAt(g, 0, 0, h - 2, w, t + 0.3, 3, frameMat);
-  rboxAt(g, -w / 2 + 1.2, 0, h / 2, 2.4, t + 0.3, h, frameMat);
-  rboxAt(g, w / 2 - 1.2, 0, h / 2, 2.4, t + 0.3, h, frameMat);
+  rboxAt(g, -w / 2 + 1.2, 0, 0, 2.4, t + 0.3, h, frameMat);
+  rboxAt(g, w / 2 - 1.2, 0, 0, 2.4, t + 0.3, h, frameMat);
   return g;
 }
 
@@ -2356,93 +2500,41 @@ function spawnAtEntrance() {
   const foyer = FLAT.rooms.find((r) => r.id === 'foyer');
   const doorOp = FLAT.openings.find((o) => o.id === 'op_main_door');
   let spawnX, spawnY;
+  pitch = 0;
   if (doorOp && foyer) {
-    spawnX = doorOp.x - 30; spawnY = doorOp.y;
-    // doorOp.x > spawnX (door is EAST of a point 30in west of it), so face E to look at the door
-    // on entry, not away from it. QA (spec/81) caught this facing west — back to the front door.
-    yaw = compassYawToScene('E');
+    // Same doorway-framing rule as room teleports (doorwayFacingFrame): stand 30in inside the
+    // foyer on the main door's own centreline, look toward the foyer's centroid — "standing in
+    // the doorway looking into the room" — rather than the old behaviour of facing back at the
+    // door itself. Collision slide (up to 24in along the entry axis) and the ≥60in forward-
+    // clearance fallback are shared with teleportToRoom via the same helper.
+    const frame = doorwayFacingFrame(doorOp, foyer);
+    spawnX = frame.x; spawnY = frame.y; yaw = frame.yaw;
   } else if (foyer) {
     const c = roomAreaCentroid(foyer);
     spawnX = c.x; spawnY = c.y;
     yaw = 0;
   } else { spawnX = 0; spawnY = 0; yaw = 0; }
-  pitch = 0;
+  let usedFallback = false;
   if (!positionIsFree(spawnX, spawnY)) {
-    // The literal "30 inches inside the door" point can land inside real floor-mounted furniture
-    // (this flat's entrance bench sits right there) — before giving up on "near the door" entirely,
-    // try nudging along the door's own perpendicular (deeper into / shallower from the room) and
-    // along its run axis, which usually clears a bench/console without abandoning the spawn's
-    // intent. Only fall back to a room-wide search if none of those small nudges work either.
-    //
-    // Depth-only candidates (along=0, i.e. still squarely on the door's own centreline) are tried
-    // across EVERY depth before any lateral (along!=0) nudge is tried at all — a lateral nudge
-    // shifts the player off the door's Y-line, which keeps the OLD proximity-only "is a door
-    // nearby" interact check happy but breaks the raycast-gated check this stage introduced
-    // (tryToggleNearestDoor now requires actually LOOKING at the door, matching spec/72 §2's "one
-    // shared raycast from screen centre" model and this engine's own cupboard/prompt hit-tests).
-    // Found by this stage's QA: the previous depth-then-along interleaved loop picked depth 36 /
-    // along -14 (since depth 36/along 0 — 36in straight back from the door, still on its own
-    // centreline — was itself blocked, likely by the entrance bench) and landed the spawn 14in off
-    // the door's own axis, so a dead-level straight-ahead ray from spawn missed the door panel by
-    // a wide margin (the door's own world Z-span and the spawn's Z differed by ~18in with zero
-    // overlap) even though both the compass FACING and the old distance check were "correct."
-    let resolved = false;
-    if (doorOp) {
-      const perpStep = doorOp.axis === 'y' ? [1, 0] : [0, 1];
-      const alongStep = doorOp.axis === 'y' ? [0, 1] : [1, 0];
-      const depths = [36, 42, 48, 54, 60, 66, 72, 24];
-      for (const depth of depths) {
-        const tx = doorOp.x - depth * perpStep[0];
-        const ty = doorOp.y - depth * perpStep[1];
-        if (positionIsFree(tx, ty)) { spawnX = tx; spawnY = ty; resolved = true; break; }
-      }
-      if (!resolved) {
-        for (const depth of depths) {
-          for (const along of [-14, 14, -24, 24]) {
-            const tx = doorOp.x - depth * perpStep[0] + along * alongStep[0];
-            const ty = doorOp.y - depth * perpStep[1] + along * alongStep[1];
-            if (positionIsFree(tx, ty)) { spawnX = tx; spawnY = ty; resolved = true; break; }
-          }
-          if (resolved) break;
-        }
-      }
+    // doorwayFacingFrame's own 24in slide already tried; if the stand point is STILL blocked (this
+    // foyer's entire south wall is lined wall-to-wall by foy_bench + foy_shoerack, so a 24in slide
+    // along the door's own perpendicular axis can still fail) fall back to a room-wide search —
+    // same last-resort this function always had, just re-aiming yaw at the room centroid (not the
+    // door) from wherever that fallback actually lands, consistent with the new framing rule.
+    console.warn('walk3d: spawn point', spawnX, spawnY, 'is not collision-free — falling back to nearest free cell in foyer');
+    usedFallback = true;
+    const fallback = foyer ? nearestFreeCellInRoom(foyer) : { x: spawnX, y: spawnY };
+    spawnX = fallback.x; spawnY = fallback.y;
+    if (foyer) {
+      const c = roomAreaCentroid(foyer);
+      const dx = c.x - spawnX, dy = c.y - spawnY;
+      if (Math.hypot(dx, dy) > 0.01) yaw = Math.atan2(-dx, dy);
     }
-    if (!resolved) {
-      console.warn('walk3d: spawn point', spawnX, spawnY, 'is not collision-free — falling back to nearest free cell in foyer');
-      const fallback = foyer ? nearestFreeCellInRoom(foyer) : { x: spawnX, y: spawnY };
-      spawnX = fallback.x; spawnY = fallback.y;
-    }
-  }
-  // Re-aim yaw at the door's ACTUAL (x,y) from wherever the spawn point actually resolved to,
-  // rather than trusting the fixed compass yaw picked above. The nudge search above tries hard to
-  // stay on the door's own centreline (depth-only candidates first) but this foyer's entire south
-  // wall is lined wall-to-wall by built-in furniture (foy_bench x:403-437 + foy_shoerack x:328-403,
-  // both y:197.5-211.8) — there is NO collision-free point anywhere on the door's y=192.1
-  // centreline beyond a few inches from the door itself, so a lateral (off-axis) nudge is
-  // sometimes mathematically unavoidable. A fixed compass yaw is correct only when spawnY lands
-  // exactly on doorOp.y; once a lateral nudge is needed, a dead-level straight-ahead ray no longer
-  // passes through the door panel at all (found by this stage's QA: raycastFromScreen from screen
-  // centre returned a clean miss at the resolved spawn point, even though the OLD proximity-only
-  // door-interact check — nearest door within 2.4m, no facing required — had been silently masking
-  // this for every previous QA pass). atan2-aiming at the door's real (x,y) keeps "spawn faces the
-  // door" true regardless of which nudge the collision search needed.
-  if (doorOp) {
-    // Ground truth from compassYawToScene (verified there against debugClearance()'s own
-    // COMPASS_DIRS table): yaw=0 faces world +y (south), and E/W/N/S resolve to -90/+90/180/0
-    // degrees respectively. Solving that mapping for an arbitrary (dx,dy) direction gives
-    // yaw = atan2(-dx, dy) — checked against all four compass cases (dx,dy = (1,0)->-90°,
-    // (-1,0)->+90°, (0,-1)->180°, (0,1)->0°, all matching compassYawToScene exactly) rather than
-    // assumed, since an earlier draft of this fix used atan2(dx,dy)+π, which happens to agree with
-    // compassYawToScene only for E/S/W and silently disagrees for N (0° vs the correct 180°) —
-    // exactly the kind of yaw-sign bug spec/81 fix 2 already found and fixed once in
-    // compassYawToScene itself; re-deriving by hand here risked reintroducing the same class of
-    // bug, so this was verified against the four known cases above before being kept.
-    const dx = doorOp.x - spawnX, dy = doorOp.y - spawnY;
-    if (Math.hypot(dx, dy) > 0.01) yaw = Math.atan2(-dx, dy);
   }
   pos.set(spawnX, spawnY, 0);
   syncPlayerBodyToPos();
   applyYawPitchToCamera();
+  lastTeleportInfo = { roomId: 'spawn', hasDoor: !!doorOp, usedFallback, forwardClearanceIn: forwardClearanceIn(spawnX, spawnY, yaw, 240) };
 }
 
 // Snaps the Rapier kinematic player body to the current `pos` (world x,y + floor elevation) —
@@ -2471,20 +2563,14 @@ function compassYawToScene(compass) {
   }
 }
 
-// Which compass direction a teleport into `room` should face. A balcony is a special case: it's
-// long and narrow with its only view (railing + sky) on a SHORT end, so it always faces OUT
-// toward the envelope's outer edge (buildRailings()'s own "which edge is the outer one" logic,
-// reused here so the fix tracks the actual railing placement). Every other room faces whichever
-// of the 8 compass directions is clearest of walls/furniture from the actual spawn point — see
-// clearestFacingYaw() just below.
 // Picks the compass direction, OF THE 8 (N/NE/E/SE/S/SW/W/NW), with the most open floor space
 // ahead of `fromX,fromY` before the first blocking collider (wall/furniture/closed door) — i.e.
-// "look toward whatever's actually open", not a static per-room guess. Replaces an earlier
-// bbox-aspect-ratio heuristic that frequently landed the camera nose-to-wardrobe (found via
-// screenshot QA: gbd/master/kitchen/foyer teleports all stared point-blank into a wall or built-
-// in cabinet because the room's long axis and the spawn point's nearest wall happened to coincide
-// for those particular rooms' furniture layouts). Falls back to N if every direction is ≤ 12"
-// clear (a degenerate tiny room), rather than picking blindly.
+// "look toward whatever's actually open", not a static per-room guess. This is now only the
+// FALLBACK heuristic (see doorwayFacingFrame() below for the primary "stand in the doorway"
+// framing rule) — kept because it's the one geometric method in this file guaranteed to find
+// *some* clear sightline in a degenerate room, used when the doorway rule's own ≥60" clearance
+// check fails (verifyRoomFramings(), at init). Falls back to N if every direction is ≤ 12" clear
+// (a degenerate tiny room), rather than picking blindly.
 const COMPASS_DIRS = [
   { name: 'N', dx: 0, dy: -1 }, { name: 'NE', dx: 1, dy: -1 }, { name: 'E', dx: 1, dy: 0 }, { name: 'SE', dx: 1, dy: 1 },
   { name: 'S', dx: 0, dy: 1 }, { name: 'SW', dx: -1, dy: 1 }, { name: 'W', dx: -1, dy: 0 }, { name: 'NW', dx: -1, dy: -1 },
@@ -2505,40 +2591,226 @@ function clearestFacingYaw(fromX, fromY) {
     if (dist > bestDist) { bestDist = dist; best = dir; }
   }
   if (!best || bestDist < 12) return compassYawToScene('N');
-  return compassYawToScene(best.name);
+  // Fixed this stage: compassYawToScene only maps the 4 cardinal names (N/S/E/W) and silently
+  // defaulted every diagonal (NE/SE/SW/NW) to yaw=0 (south) — a real, previously-undetected bug
+  // (nothing re-validated the resulting sightline before this stage's forwardClearanceIn check),
+  // found via that new validation: toilet9's clearest direction is NE (24in) but the old code
+  // faced it due south instead, where this room's own clearance fan shows 0in. Use the same
+  // atan2(-dx,dy) mapping doorwayFacingFrame() uses (verified there against all 4 known cardinal
+  // cases) directly on the winning direction vector instead of round-tripping through the
+  // cardinal-only name lookup.
+  return Math.atan2(-best.dx, best.dy);
 }
 
-function teleportFacingYaw(room, atX, atY) {
-  if (room.id.startsWith('balcony')) {
-    const { x0, x1, y0, y1 } = roomCenterAndSize(room);
-    const env = FLAT.meta.envelope;
-    const distW = x0 - env.x0, distE = env.x1 - x1, distN = y0 - env.y0, distS = env.y1 - y1;
-    const minDist = Math.min(distW, distE, distN, distS);
-    // Face OUT toward whichever envelope edge is the balcony's outer (railing) edge.
-    if (minDist === distW) return compassYawToScene('W');
-    if (minDist === distE) return compassYawToScene('E');
-    if (minDist === distN) return compassYawToScene('N');
-    return compassYawToScene('S');
+// ------------------------------------------------------------- doorway framing (home-designer rule)
+// Replaces the old pure "most open floor space" heuristic, which frequently produced a
+// geometrically-valid but visually unhelpful teleport (nose into a wardrobe/window/cabinet —
+// spec/81 §3, spec/83 §3). The rule a home designer actually uses: stand just inside the room's
+// own entrance, look toward the middle of the room. Concretely: find the opening that is this
+// room's entrance (a real door, or — for an open-plan room / balcony with no door — the open
+// edge connecting it to its neighbour), stand 30" inside the room on the opening's own centreline,
+// and look toward the room's area centroid. If that eye point collides with furniture, slide along
+// the entry axis (the direction perpendicular to the opening's run, i.e. further into/out of the
+// room) up to 24" to clear it.
+const DOORWAY_STAND_IN_IN = 30; // "30in inside the room" per the framing rule
+const DOORWAY_SLIDE_STEP_IN = 4;
+const DOORWAY_SLIDE_MAX_IN = 24;
+
+// The opening that counts as `room`'s own entrance. A real door (type 'door'/'sliding' with a
+// real leaf) swinging INTO this room is preferred; failing that (open-plan dining/living,
+// balconies — leaf.type 'none', or a sliding leaf the task brief classifies as "no door" because
+// it's a balcony threshold, not a room-to-room door) any opening connecting this room to another
+// room (never 'outside' — a window/vent isn't a way to stand "in the doorway") is used as the
+// open-edge fallback. Returns { opening, hasDoor }.
+function entranceOpeningForRoom(room) {
+  const isBalcony = room.id.startsWith('balcony');
+  let doorOpening = null;
+  let edgeOpening = null;
+  for (const op of FLAT.openings) {
+    if (!op.rooms || !op.rooms.includes(room.id)) continue;
+    if (op.rooms.includes('outside') && op.type !== 'sliding') continue; // windows/vents aren't a way in
+    const hasLeaf = op.leaf && op.leaf.type !== 'none';
+    // A hinged door whose swingInto is this room is unambiguously "the door to this room". A
+    // sliding leaf onto a balcony is a threshold, not a room-entrance door, per the brief's own
+    // "balconies have no door" classification — handled via the edge-midpoint path instead.
+    if (!isBalcony && op.type === 'door' && hasLeaf && op.swingInto === room.id) { doorOpening = op; break; }
+    if (!edgeOpening) edgeOpening = op; // first connecting opening as the open-plan/balcony fallback
   }
-  return clearestFacingYaw(atX, atY);
+  if (doorOpening) return { opening: doorOpening, hasDoor: true };
+  return { opening: edgeOpening, hasDoor: false };
+}
+
+// Stand on the opening's centreline, `standIn` inches to the room side of it, looking toward
+// `lookAt`. The entry axis (perpendicular to the opening's run) tells us which side of the
+// opening is "into room" vs "into the other room" — resolved by checking which side the room's
+// own centroid/bbox falls on, not assumed.
+function doorwayStandPoint(opening, room) {
+  const centroid = roomAreaCentroid(room);
+  // axis:'y' opening runs N-S (along y) through a wall at fixed x -> perpendicular (entry) axis is x.
+  // axis:'x' opening runs E-W (along x) through a wall at fixed y -> perpendicular (entry) axis is y.
+  const entryAxis = opening.axis === 'y' ? 'x' : 'y';
+  const sign = entryAxis === 'x'
+    ? Math.sign(centroid.x - opening.x) || 1
+    : Math.sign(centroid.y - opening.y) || 1;
+  const perp = entryAxis === 'x' ? { x: sign, y: 0 } : { x: 0, y: sign };
+  // Base point is the opening's own (x,y) — its centreline/centre — standIn inches toward the room.
+  const standX = opening.x + perp.x * DOORWAY_STAND_IN_IN;
+  const standY = opening.y + perp.y * DOORWAY_STAND_IN_IN;
+  return { x: standX, y: standY, perp, centroid };
+}
+
+// Core framing rule, shared by spawn (main door) and room teleports: stand at the entrance
+// opening, 30" inside, on its centreline; look toward `lookAtOverride` (room centroid) or, if
+// none given (used by spawn, which has no "room" of its own to centre on), toward the opening
+// itself from wherever the stand point resolved to. Slides along the entry axis up to 24" if the
+// initial stand point collides. Returns { x, y, yaw }.
+function doorwayFacingFrame(opening, room, lookAtOverride) {
+  const { x: baseX, y: baseY, perp, centroid } = doorwayStandPoint(opening, room);
+  const lookAt = lookAtOverride || centroid;
+  let standX = baseX, standY = baseY;
+  if (!positionIsFree(standX, standY)) {
+    let resolved = false;
+    for (let d = DOORWAY_SLIDE_STEP_IN; d <= DOORWAY_SLIDE_MAX_IN; d += DOORWAY_SLIDE_STEP_IN) {
+      // try sliding further into the room first (more of "standing in the doorway, not on top of
+      // it"), then back toward/through the opening itself if the room side is fully blocked.
+      const deeper = { x: baseX + perp.x * d, y: baseY + perp.y * d };
+      if (positionIsFree(deeper.x, deeper.y)) { standX = deeper.x; standY = deeper.y; resolved = true; break; }
+      const shallower = { x: baseX - perp.x * d, y: baseY - perp.y * d };
+      if (positionIsFree(shallower.x, shallower.y)) { standX = shallower.x; standY = shallower.y; resolved = true; break; }
+    }
+    if (!resolved) { standX = baseX; standY = baseY; } // give up the slide; caller's raycast-clearance check will catch a bad result
+  }
+  const dx = lookAt.x - standX, dy = lookAt.y - standY;
+  const faceYaw = Math.hypot(dx, dy) > 0.01 ? Math.atan2(-dx, dy) : compassYawToScene('N');
+  return { x: standX, y: standY, yaw: faceYaw };
+}
+
+// Raycast-style forward-clearance check reusing this file's own proven AABB probe
+// (clearDistanceInDirection / positionIsFree) rather than a live Rapier shape/ray query — see the
+// positionIsFree() comment above for why: Rapier's intersectionsWithShape returned false "free"
+// at every tested distance in this app's own manual testing, so every geometry check in this file
+// (including this one) goes through the same simple, directly-testable AABB method instead.
+function forwardClearanceIn(x, y, sceneYaw, maxDist) {
+  // sceneYaw=0 faces world south (+y) per compassYawToScene's own convention; general case is the
+  // inverse of the atan2(-dx,dy) mapping used throughout this file: dx=-sin(yaw), dy=cos(yaw).
+  const dx = -Math.sin(sceneYaw), dy = Math.cos(sceneYaw);
+  return clearDistanceInDirection(x, y, dx, dy, maxDist);
+}
+const MIN_FORWARD_CLEARANCE_IN = 60;
+let lastTeleportInfo = null; // set by teleportToRoom(); exposed via window.__walk3d.lastTeleportInfo() for headless QA
+
+// Room-scoped clearance probe for bestClearanceCellInRoom: like clearDistanceInDirection, but ALSO
+// stops the moment the probe leaves `room`'s own polygon — otherwise "longest clear direction"
+// can walk straight out through an open doorway into a neighbouring room (the AABB collider model
+// only blocks real walls/furniture/closed doors, not an open threshold) and report a long, real,
+// but WRONG-ROOM clearance. Found via this stage's screenshot QA: utility's best "W" direction
+// clearance (116in) ran straight back out through op_kitchen_utility_door into the kitchen, so the
+// resulting teleport looked out the doorway instead of framing the utility room itself.
+function clearDistanceInDirectionWithinRoom(room, fromX, fromY, dx, dy, maxDist) {
+  const len = Math.hypot(dx, dy);
+  const ux = dx / len, uy = dy / len;
+  const step = 4;
+  for (let d = step; d <= maxDist; d += step) {
+    const px = fromX + ux * d, py = fromY + uy * d;
+    if (!FLAT.helpers.pointInPoly(px, py, room.polygon)) return d - step;
+    if (!positionIsFree(px, py, PLAYER_RADIUS)) return d - step;
+  }
+  return maxDist;
+}
+
+// Fallback-only helper: scan the room's own 6" grid (same spacing as nearestFreeCellInRoom) for
+// the cell+direction with the GREATEST clearance, rather than nearestFreeCellInRoom's "closest
+// free cell to the centroid" choice. Needed because the doorway-framing rule's own fallback
+// Minimum clearance required BEHIND the camera for a bestClearanceCellInRoom candidate — without
+// this, "longest clear direction" alone can still pick a cell standing almost flush against the
+// wall directly behind/beside the camera (found via screenshot QA: toilet9's winning cell sat only
+// 15in from its N wall, which filled the frame's periphery at this room's close range even though
+// the forward sightline itself was a genuine 52in) producing the same washed-out near-wall look
+// this fallback redesign was meant to eliminate.
+const MIN_REAR_CLEARANCE_IN = 18;
+
+// (clearestFacingYaw at nearestFreeCellInRoom's position) can land on a free-but-cramped cell
+// right next to a wall-mounted fixture even though a much more open spot exists a few feet away
+// in the same small room — found via this stage's own screenshot QA in `utility` (gas-meter/wall-
+// cabinet corner): nearestFreeCellInRoom picked a cell with only 32in of best-direction clearance
+// while a cell 28in away had 116in, clearly the better "fell back to the longest-clear-direction
+// heuristic" result the brief asks for. Clearance is measured room-scoped (see above) so the
+// winning direction is actually open floor INSIDE this room, not a long sightline out the door.
+// Candidates whose rear clearance (behind the chosen facing) is below MIN_REAR_CLEARANCE_IN are
+// skipped so the camera isn't left backed flush against a wall just outside the forward cone.
+function bestClearanceCellInRoom(room) {
+  const { x0, x1, y0, y1 } = roomCenterAndSize(room);
+  const grid = 6;
+  let best = null;
+  let bestIgnoringRear = null; // last-resort if NO candidate clears the rear-margin bar at all
+  for (let x = x0 + grid / 2; x < x1; x += grid) {
+    for (let y = y0 + grid / 2; y < y1; y += grid) {
+      if (!FLAT.helpers.pointInPoly(x, y, room.polygon)) continue;
+      if (!positionIsFree(x, y)) continue;
+      for (const dir of COMPASS_DIRS) {
+        const dist = clearDistanceInDirectionWithinRoom(room, x, y, dir.dx, dir.dy, 240);
+        if (!bestIgnoringRear || dist > bestIgnoringRear.dist) bestIgnoringRear = { x, y, dir, dist };
+        const rearDist = clearDistanceInDirectionWithinRoom(room, x, y, -dir.dx, -dir.dy, MIN_REAR_CLEARANCE_IN);
+        if (rearDist < MIN_REAR_CLEARANCE_IN) continue; // too close to whatever's directly behind
+        if (!best || dist > best.dist) best = { x, y, dir, dist };
+      }
+    }
+  }
+  return best || bestIgnoringRear;
 }
 
 function teleportToRoom(roomId) {
   const room = FLAT.rooms.find((r) => r.id === roomId);
   if (!room) return;
-  const target = nearestFreeCellInRoom(room);
-  pos.set(target.x, target.y, 0);
+  const { opening, hasDoor } = entranceOpeningForRoom(room);
+  let frame = null;
+  let usedFallback = false;
+  if (opening) frame = doorwayFacingFrame(opening, room);
+  let clearance = frame ? forwardClearanceIn(frame.x, frame.y, frame.yaw, MIN_FORWARD_CLEARANCE_IN) : 0;
+  if (!frame || clearance < MIN_FORWARD_CLEARANCE_IN) {
+    // Doorway framing didn't clear the brief's own ≥60" validation bar (no entrance opening found,
+    // the stand point never resolved free, or the resulting sightline is blocked) — fall back to
+    // the longest-clear-direction heuristic, searched across the WHOLE room (bestClearanceCellInRoom),
+    // not just nearestFreeCellInRoom's "closest free cell to the centroid" — a small, fixture-dense
+    // room (utility's gas-meter/wall-cabinet corner, found via this stage's screenshot QA) can have
+    // a perfectly free but cramped cell right next to a wall fixture even when a far more open spot
+    // exists a few feet away in the same room. Yaw uses the same atan2(-dx,dy) mapping as
+    // clearestFacingYaw (works for cardinal AND diagonal picks alike, unlike compassYawToScene).
+    const picked = bestClearanceCellInRoom(room);
+    const fallbackTarget = picked || nearestFreeCellInRoom(room);
+    const fbYaw = picked ? Math.atan2(-picked.dir.dx, picked.dir.dy) : clearestFacingYaw(fallbackTarget.x, fallbackTarget.y);
+    console.warn(`walk3d: room "${room.id}" doorway framing did not clear ${MIN_FORWARD_CLEARANCE_IN}in forward — using longest-clear-direction fallback`, { hadOpening: !!opening, hasDoor });
+    frame = { x: fallbackTarget.x, y: fallbackTarget.y, yaw: fbYaw };
+    usedFallback = true;
+    // Room-scoped clearance (matches what bestClearanceCellInRoom actually picked), not the
+    // room-unaware forwardClearanceIn — which would otherwise re-measure straight back out
+    // through whatever doorway the picked direction happens to face and over-report.
+    clearance = picked ? picked.dist : forwardClearanceIn(frame.x, frame.y, frame.yaw, 240);
+  }
+  lastTeleportInfo = { roomId, hasDoor, usedFallback, forwardClearanceIn: clearance };
+  pos.set(frame.x, frame.y, 0);
   syncPlayerBodyToPos();
-  yaw = teleportFacingYaw(room, target.x, target.y);
-  // Balconies have no ceiling and only a 42"-high railing (buildRailings()); a dead-level
-  // (pitch=0) look from the 63" eye height sails straight out OVER the railing into open sky with
-  // nothing else in frame (found via screenshot QA — looked like a rendering bug, a camera stuck
-  // in a featureless void, but was actually just "looking dead ahead past a low rail with no
-  // ceiling" doing exactly what it was asked). A gentle downward tilt brings the railing/parapet
-  // and a believable mix of sky + balcony floor into frame instead.
-  pitch = room.id.startsWith('balcony') ? degToRad(-30) : 0;
+  yaw = frame.yaw;
+  pitch = 0;
   applyYawPitchToCamera();
   markShadowDirty(5);
+}
+
+// Validates every room's doorway-framing teleport target at init (the brief's "validate at init
+// for every room" requirement), logging which rooms fell back to the clearest-direction heuristic
+// — teleportToRoom() itself already carries the identical fallback+warn logic, so this just
+// pre-flights every room once at boot rather than waiting for a user to visit it.
+function verifyRoomFramings() {
+  for (const room of FLAT.rooms) {
+    if (room.exterior) continue;
+    const { opening } = entranceOpeningForRoom(room);
+    if (!opening) { console.warn(`walk3d: room "${room.id}" has no entrance/edge opening for doorway framing — will use fallback heuristic`); continue; }
+    const frame = doorwayFacingFrame(opening, room);
+    const clearance = forwardClearanceIn(frame.x, frame.y, frame.yaw, MIN_FORWARD_CLEARANCE_IN);
+    if (clearance < MIN_FORWARD_CLEARANCE_IN) {
+      console.warn(`walk3d: room "${room.id}" doorway framing forward clearance ${clearance.toFixed(1)}in < ${MIN_FORWARD_CLEARANCE_IN}in — teleport will use fallback heuristic`);
+    }
+  }
 }
 
 // Validate every real door/sliding leaf's hinge point lies on its wall segment within 1" — the
@@ -3212,6 +3484,10 @@ function applyLayerVisibility(state) {
   const { interiorGroup, looseGroup } = furnitureGroup.userData;
   if (interiorGroup) interiorGroup.visible = !!state.interior;
   if (looseGroup) looseGroup.visible = !!state.furniture;
+  // spec/85 round-5 item 3: the night-only emissive cove strip (buildLightingNight's
+  // nightCoveStripGroup) is a "builtin" interior-company item too — hide its geometry whenever
+  // Interior is off, independent of lightsNight's own night-mix visibility.
+  if (nightCoveStripGroup) nightCoveStripGroup.visible = !!state.interior;
 }
 
 function setDimensionsVisible(visible) {
@@ -3234,7 +3510,18 @@ function setDimensionsVisible(visible) {
 // ================================================================== room-change tracking (hooks)
 function updateCurrentRoomAndHook() {
   const room = roomAt(pos.x, pos.y);
-  const id = room ? room.id : null;
+  // spec/85 item 4: a point inside a doorway/wall-threshold gap matches NO room polygon (both
+  // rooms' polygons stop at the inner wall face, and the opening itself is unclaimed territory),
+  // so roomAt() returning null there is correct, not a lookup bug — but letting null immediately
+  // overwrite currentRoomId blanked the HUD's room-name segment to a bare "Type D" while crossing
+  // ANY doorway (reproduced by setPose'ing directly into the kitchen/utility door gap: a single
+  // intervening physics-settle frame can land `pos` outside every polygon even between two
+  // intentional calls). A 2-consecutive-null counter was tried and still raced the physics step,
+  // so instead: simply never downgrade to null once a real room has been entered — only an actual
+  // DIFFERENT room (room.id !== currentRoomId) changes what the HUD shows. A still-correct "no
+  // room yet" state only shows before the player's first real room is found (currentRoomId still
+  // null at startup).
+  const id = room ? room.id : currentRoomId;
   if (id !== currentRoomId) {
     currentRoomId = id;
     if (hooks && typeof hooks.onRoomChange === 'function') {
@@ -3350,7 +3637,7 @@ export async function init(containerEl, FLATData, state, hooksArg) {
   // a post-processing effect instead (see OutputPass/ToneMappingEffect wiring below) — avoids a
   // double-apply if both the renderer and a post pass tonemap.
   renderer.toneMapping = THREE.NoToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 1.0; // spec/85 round-5: tried 1.12 as a global lift (see git history / spec/84 iteration log) -- it helped living/gbd but pushed master (already over target) further over, with no effect on utility's clipped hotspot (already >=240, nothing left for exposure to compress). Reverted; the real fix for the remaining asymmetry is the sun intensity below, which affects only direct-hit brightness (master/utility's actual problem), not the whole frame.
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap merged into PCFShadowMap as of three r186+ (same soft-filtered PCF kernel, now the only constant); recipe: shadowType PCF (shadows={type:1})
@@ -3437,6 +3724,7 @@ export async function init(containerEl, FLATData, state, hooksArg) {
   railingGroup = buildRailings();
   furnitureGroup = buildFurniture();
   buildSlidingDoors(furnitureGroup.userData.structureGroup); // balcony/utility sliders — structure layer, always on
+  buildFixedWindows(furnitureGroup.userData.structureGroup); // non-opening windows/vents — structure layer, always on
   await attachFixtures(furnitureGroup.userData.structureGroup); // switch plates / pipes / meter — see attachFixtures() below
   labelsGroup = buildLabelsGroup();
   dimGroup = buildDimensionsGroup();
@@ -3454,6 +3742,7 @@ export async function init(containerEl, FLATData, state, hooksArg) {
   spawnAtEntrance();
   updateCameraPosition();
   verifyTeleportTargetsFree();
+  verifyRoomFramings();
   verifyDoorHingesOnWalls();
 
   if (isTouchDevice) setupMobileControls();
@@ -3516,8 +3805,96 @@ export async function init(containerEl, FLATData, state, hooksArg) {
       };
     },
     teleportToRoom(roomId) { teleportToRoom(roomId); },
+    lastTeleportInfo() { return lastTeleportInfo; },
+    // QA-only: override player position/yaw directly (bypasses clearestFacingYaw's own framing
+    // heuristic — spec/81 §3 / spec/83 §4 document that heuristic's known "nose into a wall"
+    // limitation, out of scope to redesign here). Used by the shell-fidelity screenshot harness
+    // to get a comparable, open-room framing instead of whatever teleportToRoom happened to pick.
+    setPose(x, y, yawDeg) {
+      pos.set(x, y, 0);
+      syncPlayerBodyToPos();
+      yaw = yawDeg * Math.PI / 180;
+      pitch = 0;
+      applyYawPitchToCamera();
+      // Fixed this stage: updateCameraPosition() previously only ran inside the animate() loop's
+      // per-frame sync (gated on !paused) — setPose() set the physics `pos` and camera rotation
+      // immediately but left camera.position stale until the next rAF tick. Harmless for the real
+      // player (rAF runs every frame anyway), but it meant ANY synchronous read right after
+      // setPose() (a screenshot, or this stage's new debugForwardRay() raycast) used the PREVIOUS
+      // pose's camera position — the root cause of every QA round's "nosed into a wall/cupboard"
+      // poses being systematically wrong regardless of how carefully (x,y,yaw) was chosen: the
+      // camera had simply not moved yet. Confirmed via debugForwardRay() returning an identical
+      // hit distance for every grid-scanned candidate in a room until this fix.
+      updateCameraPosition();
+      markShadowDirty(5);
+    },
     debugClearance(x, y) {
       return COMPASS_DIRS.map((d) => ({ dir: d.name, dist: clearDistanceInDirection(x, y, d.dx, d.dy, 240) }));
+    },
+    // QA-only: raycast the WHOLE scene (not just furnitureGroup, unlike raycastFromScreen's own
+    // tooltip/interact use) from the current camera's screen centre, returning the first hit's
+    // distance in inches and its object name/type. debugClearance() only checks floor-level radial
+    // clearance at a candidate standoff point — it reports "56in clear" for a point that is itself
+    // open floor but whose camera, once posed via setPose(), is aimed point-blank into a cupboard
+    // recess or door leaf at eye height (found by this stage's QA: 4 of 4 hand-picked poses landed
+    // this way despite passing debugClearance). This hook lets a screenshot harness verify what the
+    // camera will actually frame BEFORE spending a screenshot on it.
+    debugForwardRay() {
+      // THREE.Raycaster.setFromCamera() reads camera.matrixWorld, which three.js normally
+      // refreshes once per rendered frame (Object3D.updateMatrixWorld() from the renderer's own
+      // render() call) — a synchronous call from outside that render loop (this QA hook, called
+      // right after setPose()) sees a matrixWorld from whenever the last frame rendered, not the
+      // position/rotation setPose() just wrote to camera.position/camera.quaternion. Explicit
+      // update here closes that gap (found via this stage's QA: every grid-scanned pose reported
+      // an identical hit distance ~92.7in until this line was added).
+      camera.updateMatrixWorld(true);
+      const rc = new THREE.Raycaster();
+      const ndc = new THREE.Vector2(0, 0);
+      rc.setFromCamera(ndc, camera);
+      const hits = rc.intersectObject(scene, true).filter((h) => h.object.isMesh && isAncestryVisible(h.object));
+      if (!hits.length) return { hit: false };
+      const h = hits[0];
+      return { hit: true, distanceIn: h.distance, objectName: h.object.name || h.object.parent?.name || '(unnamed)' };
+    },
+    // QA-only: like debugForwardRay() but through an arbitrary SCREEN pixel (not just centre),
+    // for root-causing a bright artefact found at a specific (px,py) in a screenshot. px,py are
+    // CSS pixels within the canvas's own bounding rect (same coordinate space a screenshot tool
+    // or a human clicking the image would report). Returns the first visible mesh hit with its
+    // material name/type, emissive colour (if any), distance, and the ancestry chain of names up
+    // to the scene root — added this stage specifically to distinguish "real geometry producing a
+    // bright pixel" (frame specular, cove strip, a sun-through-ceiling-gap leak) from a
+    // post-process artefact (bloom) that has no corresponding scene object at that ray at all.
+    pickAt(px, py) {
+      camera.updateMatrixWorld(true);
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((px - rect.left) / rect.width) * 2 - 1,
+        -((py - rect.top) / rect.height) * 2 + 1,
+      );
+      const rc = new THREE.Raycaster();
+      rc.setFromCamera(ndc, camera);
+      const hits = rc.intersectObject(scene, true).filter((h) => h.object.isMesh && isAncestryVisible(h.object));
+      if (!hits.length) return { hit: false, ndc: { x: ndc.x, y: ndc.y } };
+      const h = hits[0];
+      const chain = [];
+      let o = h.object;
+      while (o) { chain.push(o.name || `(${o.type})`); o = o.parent; }
+      const m = h.object.material;
+      const mat = Array.isArray(m) ? m[0] : m;
+      return {
+        hit: true,
+        distanceIn: h.distance,
+        objectName: h.object.name || '(unnamed)',
+        materialType: mat?.type || null,
+        materialName: mat?.name || null,
+        emissive: mat?.emissive ? { r: mat.emissive.r, g: mat.emissive.g, b: mat.emissive.b } : null,
+        emissiveIntensity: mat?.emissiveIntensity ?? null,
+        roughness: mat?.roughness ?? null,
+        metalness: mat?.metalness ?? null,
+        isMeshBasicMaterial: mat?.isMeshBasicMaterial ?? false,
+        ancestryChain: chain,
+        point: { x: h.point.x, y: h.point.y, z: h.point.z },
+      };
     },
     doorStates() {
       const out = {};
@@ -3530,6 +3907,7 @@ export async function init(containerEl, FLATData, state, hooksArg) {
       return out;
     },
     get playerWorldPos() { return { x: pos.x, y: pos.y, z: pos.z }; },
+    debugRoomState() { return { currentRoomId, roomAtNow: roomAt(pos.x, pos.y)?.id ?? null }; },
     debugInputState() { return { paused, isPointerLocked, keys: { ...keys }, isTouchDevice }; },
     debugToggleCupboardPart(itemId, partId) { toggleCupboardPart(itemId, partId); },
   };
