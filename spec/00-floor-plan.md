@@ -1,6 +1,6 @@
 # 00 — Architect's Floor Plan: "3 BHK TYPE - D UNIT" (Adarsh Park Heights)
 
-Source image: `/Users/kupraki/repo/APH-Walkthrough/Pictures/APH_Model_Flat/Floor Plan - Type 3D.jpeg`
+Source image: `Pictures/APH_Model_Flat/Floor Plan - Type 3D.jpeg`
 Image size: **3720 × 5261 px** (JPEG). The sheet is a rendered (3D top-down, furnished) marketing plan, not a dimensioned CAD drawing: the ONLY printed dimensions are those in the LEGEND table. No dimension strings are printed on the drawing itself, no wall thicknesses, no door widths, no scale bar.
 
 Conventions used in this file:

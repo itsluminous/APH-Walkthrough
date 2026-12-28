@@ -1,6 +1,6 @@
 # 40 — Builder's model flat: photo-derived layout facts
 
-Source: `/Users/kupraki/repo/APH-Walkthrough/Pictures/APH_Model_Flat/*.jpg` (20 photos; `Floor Plan - Type 3D.jpeg` handled separately).
+Source: `Pictures/APH_Model_Flat/*.jpg` (20 photos; `Floor Plan - Type 3D.jpeg` handled separately).
 Photos 01–17 are dated 2023-01-28 (EXIF in filename), photos 18–20 are dated 2025-09-06 (a second visit; staging may differ).
 These are real photographs of the builder's model flat, not renders. **No dimension is printed anywhere in these photos.** Every dimension below is `(inferred)` from standard references (Indian flush door ≈ 2100 mm high × 900–1000 mm wide; vitrified floor tile ≈ 600 × 600 mm or 800 × 800 mm; ceiling height ≈ 2900–3000 mm). Treat all numbers as approximate scale aids only — the floor plan / builder drawings are the authority.
 

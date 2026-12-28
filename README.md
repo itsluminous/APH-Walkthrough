@@ -13,8 +13,9 @@ npm run build     # production build into docs/
 npm run preview   # serves docs/ at http://127.0.0.1:4173
 ```
 
-To publish on GitHub Pages, either point Settings > Pages at branch `main`, folder `/docs`, or use the
-included workflow (`.github/workflows/pages.yml`).
+Every push to `main` is checked, built and published to GitHub Pages by `.github/workflows/pages.yml`.
+One-time setup in the GitHub repo: Settings > Pages > Source: **GitHub Actions**. Changes to geometry or
+colours need `npm run bake` before pushing; the workflow does not bake the lighting.
 
 ## Controls
 

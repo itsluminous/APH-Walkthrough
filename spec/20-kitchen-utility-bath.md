@@ -1,6 +1,6 @@
 # Kitchen, Utility and Common Bathroom — interior-design screenshot transcription
 
-Source folder: `/Users/kupraki/repo/APH-Walkthrough/Pictures/APH_Interior_Design/`
+Source folder: `Pictures/APH_Interior_Design/`
 Files covered: kitchen_1..10.jpg, utility_1..8.jpg, common_bathroom_1..3.jpg (21 files).
 Image pixel sizes (sips): kitchen_1 1433x857, kitchen_2 1488x895, kitchen_3 1500x895, kitchen_4/5/6/8/9 1844x895, kitchen_7 1431x857, kitchen_10 1844x857, utility_1..7 ~1008–1042x857, utility_8 1844x857, common_bathroom_1 1320x857, common_bathroom_2 1326x857, common_bathroom_3 1844x857.
 

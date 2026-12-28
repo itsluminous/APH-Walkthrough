@@ -1,6 +1,6 @@
 # Foyer + Living/Dining — Interior Design Screenshot Spec
 
-Source folder: `/Users/kupraki/repo/APH-Walkthrough/Pictures/APH_Interior_Design/`
+Source folder: `Pictures/APH_Interior_Design/`
 All images are SketchUp-style 3D renders exported from the interior designer. Dimension annotations are in **inches** (the `"` suffix is printed on each number). Nothing below is rounded; where a number is cut off or illegible it is flagged under `Uncertain:`.
 
 Orientation convention used in this file: "entrance door" = dark brown main door seen at the LEFT edge of the foyer renders; "foyer wall" = the wall the shoe rack/bench sits against, which faces the entrance door; the tall unit (84") stands at the end of the shoe rack and forms the corner into the living room.

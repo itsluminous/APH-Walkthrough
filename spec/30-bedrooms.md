@@ -1,6 +1,6 @@
 # 30 — Bedrooms (Master, Kids, Guest) — Interior Design Screenshots
 
-Source folder: `/Users/kupraki/repo/APH-Walkthrough/Pictures/APH_Interior_Design/`
+Source folder: `Pictures/APH_Interior_Design/`
 All dimensions transcribed verbatim from the annotations. Unit is inches (`"`) unless stated otherwise. Anything not printed on the image is marked `(visual)` or `(inferred)`.
 
 Note: the files named `master_bedroom_*` include the **master bathroom** vanity renders (files 1–3), not just the bedroom.
