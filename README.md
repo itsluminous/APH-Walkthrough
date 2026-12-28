@@ -1,73 +1,54 @@
-# Adarsh Park Heights — 3 BHK Type D Viewer
+# Adarsh Park Heights: 3 BHK Type D walkthrough
 
-An interactive, dimensionally-accurate web viewer for one specific flat: Adarsh Park Heights,
-3 BHK Type D, Bangalore, as laid out by the owner's interior designer. It renders the same flat
-two ways in one page — a **2D floor plan** and a **first-person 3D walkthrough** (Rapier physics,
-real door/cupboard interaction, three independently-toggleable display layers) — with toggles for
-furniture, interior, dimensions, labels, day/night and units. Vite-built static site: `npm run
-build` produces `docs/`, which this repo also commits directly so GitHub Pages can serve it with
-zero CI runs.
+A website of one specific flat, as laid out by its interior designer: a first-person **3D walk**
+and a **2D floor plan**, with switches for interior work, furniture, dimensions, labels, day/night
+and units. Static Vite build, no server needed.
 
-## What this is (and isn't)
-
-This is a personal as-built/as-designed reference model, not a generic floor-plan tool. Every
-wall, room, opening and furniture item is hand-transcribed from this flat's own architect plan
-and interior-designer screenshots (see **Data provenance** below) — nothing is parametric or
-user-editable. If you're looking for a floor-plan *editor*, this isn't it; if you want to see
-exactly how this flat is laid out, with real numbers and an honest account of which numbers are
-solid and which are estimated, that's what it's for.
-
-## Running it locally
+## Run it
 
 ```bash
 npm install
-npm run dev       # Vite dev server with hot reload, http://localhost:5173/
+npm run dev       # http://127.0.0.1:5173
 npm run build     # production build into docs/
-npm run preview   # serve the docs/ build locally, http://localhost:4173/
+npm run preview   # serves docs/ at http://127.0.0.1:4173
 ```
 
-Node 18+ recommended. Three.js, Rapier (`@dimforge/rapier3d-compat`) and Vite are regular npm
-dependencies (see `package.json`) — there is no CDN import at runtime any more (the previous
-no-build version loaded three.js via an import map from a CDN; this version bundles it).
-
-## Publishing on GitHub Pages
-
-Two independent ways to serve this, pick either (or both):
-
-1. **No CI, zero Actions runs** — `docs/` is committed directly to this repo on every build.
-   Repo **Settings → Pages → Build and deployment → Source: Deploy from a branch** → branch
-   `main`, folder **`/docs`**. Save; GitHub Pages serves the already-built `docs/index.html`.
-   The included `.nojekyll` file (empty, by design) tells Pages to skip Jekyll processing, which
-   would otherwise ignore files/folders starting with an underscore.
-2. **CI rebuild on push** — `.github/workflows/pages.yml` builds and deploys via
-   `actions/deploy-pages` on every push to `main`. Repo **Settings → Pages → Source: GitHub
-   Actions** instead of the branch option above if you want Pages to always reflect the latest
-   `main` even if someone forgets to run `npm run build` before committing.
-
-`vite.config.js` sets `base: './'`, so the build works unmodified under a GitHub Pages project URL
-(`https://<user>.github.io/<repo>/`) — no absolute `/`-rooted paths anywhere in the output.
+To publish on GitHub Pages, either point Settings > Pages at branch `main`, folder `/docs`, or use the
+included workflow (`.github/workflows/pages.yml`).
 
 ## Controls
 
-Full control reference is also in the in-app **Help (?)** button, top-right of the toolbar.
+| | Laptop | Phone |
+|---|---|---|
+| Walk | `W A S D`, arrows; `Shift` to hurry | drag with the left thumb |
+| Look | mouse (or click and drag) | drag with the right thumb |
+| Open doors, cupboards, drawers | click or `E` | tap |
+| Interior / Furniture / Dimensions / Labels / Night / Units | `I` `F` `T` `L` `N` `U` | Options |
+| Floor plan | `M` | Plan |
+| What a piece is made of | `C`, then aim or click | Materials, then tap |
 
-**2D Plan** — mouse: drag to pan, wheel to zoom (toward the cursor), double-click a room to zoom
-to it. Touch: one-finger drag to pan, pinch to zoom, double-tap a room to zoom to it. Keyboard:
-arrow keys pan, `+`/`-` zoom, `0` or `F` fits the whole flat. Hover (or tap) furniture for its
-name, dimensions, provenance, material and source.
+## How the 3D works
 
-**3D Walkthrough** — mouse+keyboard: click the view to lock the pointer and look around,
-`W A S D` or arrow keys to move, `Shift` to run, `E` or click to open/close a door or cupboard
-within reach, `Esc` releases the pointer. If the browser denies pointer lock, click-and-drag on
-the view looks around instead. Touch: drag anywhere to look, the on-screen joystick (bottom-left)
-moves you, tap a door/cupboard to open or close it.
+- `src/data/*` holds every measurement in inches (x east, y south, z up). `src/engine/coords.js` is the
+  only place that converts it to 3D. South is `+Z`; any other choice mirrors the flat.
+- `src/engine/build/*` turns the data into geometry. The page and the light baker share it.
+- **Light is precomputed.** `npm run bake` path-traces the flat on the GPU in headless Chromium and writes
+  `public/assets/light/*.lm`, one file per combination of day/night, interior and furniture.
+  Direct sun, reflections and moving doors are live.
+- **After changing geometry or data, run `npm run bake`** (about 10 minutes), then `npm run build`. The page
+  refuses light files that don't match the model.
 
-**Toolbar toggles** — `Interior` (built-ins: wardrobes, counters, cabinetry) and `Furniture`
-(loose: sofa, bed, appliances, decor) show/hide independently in both views without reloading;
-structural items (walls, doors, windows, WC/shower fixtures) are always shown. `Dimensions` shows
-dimension lines/labels — a cupboard's interior dimensions only while it's open. `Units` cycles
-ft-in → inches → mm for every dimension shown; `Jump to room…` recentres/teleports to a room in
-whichever view is active. All toolbar state persists across reloads via `localStorage`.
+## Materials
+
+`src/data/materials.js` follows the designer's material selection sheet: `FINISHES` lists each finish with its
+code, `WORKS` says which finish each piece uses. To change a choice, edit it there; if the colour changes too,
+edit `src/engine/build/palette.js` and bake again. `status` marks items not chosen yet (`open`), supplied by
+the owner (`client`), or needing confirmation (`check`). Colours are matched by eye from photographed samples.
+
+## Changes from the designer's drawings
+
+The utility leaves out the hanging broom unit and the cupboard opposite the utility door, at the owner's request.
+`npm run check` fails if either comes back.
 
 ## Data provenance — read this before trusting a number
 
@@ -87,14 +68,10 @@ in the toolbar, and the **Help** overlay's accuracy note):
 The toolbar legend and in-app labels collapse `derived`/`inferred`/`estimated` into one grey
 "derived / inferred / estimated" bucket, since all three mean "not read off a printed number for
 this exact flat" — but the underlying per-item tag in the data (and every tooltip) keeps the
-finer distinction. The current data set: 45 furniture items measured, 61 inferred (model-flat
-photos), 6 derived — logged by `tools/check-data.mjs`.
+finer distinction.
 
-**Full schema, the coordinate system, per-room dimension sourcing, and every logged conflict
-between the architect plan and the designer screenshots are in
-[`spec/50-data-model-notes.md`](./spec/50-data-model-notes.md)** — also linked from the in-app
-Help overlay. Where a conflict couldn't be resolved, it's documented there rather than silently
-picked.
+The schema and every logged conflict between the architect plan and the designer screenshots are in
+[`spec/50-data-model-notes.md`](./spec/50-data-model-notes.md).
 
 ## Source material
 
@@ -110,34 +87,23 @@ picked.
 
 | File | Role |
 |---|---|
-| `index.html` | Vite entry page: toolbar markup, Help overlay markup, CSS, `<script type="module" src="/src/main.js">`. |
-| `vite.config.js` | `base:'./'`, `build.outDir:'docs'`, `assetsInclude:['**/*.hdr']`. |
-| `src/main.js` | Top-level controller: owns UI state, persists it to `localStorage`, switches between the 2D/3D views (lazy-inits each on first use, keeps exactly one visible), wires the toolbar and Help overlay. |
-| `src/engine/scene.js` | The 3D walkthrough engine: three.js scene (walls/floors/ceiling/furniture/lighting), Rapier physics (static wall/furniture/floor colliders, kinematic door colliders, `KinematicCharacterController` player), openable doors/cupboards, three display layers, desktop pointer-lock + drag-to-look + keyboard and mobile joystick+drag-look navigation, floating labels. See `spec/80-engine-notes.md`. |
-| `src/data/units.js` | Inch-based dimension formatting/conversion (`fmt`, `fmtDims`) for the three display units. |
-| `src/data/flat-data.js` | Canonical data model: rooms (polygons), openings (doors/windows), walls (generated from room polygons), and normalised furniture placements. Every room/opening carries a `provenance` tag. **Source of truth for geometry.** |
-| `src/data/flat-furniture.js` | Raw furniture item authoring list (type, footprint, material, provenance, layer, openable parts, interior dims, notes) that `flat-data.js` normalises. |
-| `src/data/plan2d.js` | The 2D floor-plan renderer: pure SVG, pan/zoom/pinch, dimension lines, furniture icons (filtered by display layer), tooltips. |
-| `src/data/minimap.js` | The in-HUD minimap (room outline rotates under a fixed player marker). |
-| `public/assets/` | Shipped PBR textures + HDRI (Vite serves `public/` at the site root). |
-| `assets/` | Source/reference copy of the same assets plus `manifest.json`/`LICENSES.md`/`ref/` (reference-site comparison fetches) — not shipped in the build. |
-| `docs/` | Build output, committed directly so GitHub Pages can serve `main:/docs` with zero CI. |
-| `spec/` | The text specs described above — the actual source of truth this whole app transcribes. |
-| `tools/check-data.mjs` | Data integrity check: positive dimensions, furniture inside its room, openings on a real wall, room-area totals vs. the brochure carpet area, layer/openable-part validity. Run with `node tools/check-data.mjs`. |
-| `Pictures/` | Source screenshots/photos referenced by the specs. |
-| `.nojekyll` | Empty marker file telling GitHub Pages to skip Jekyll processing. |
+| `src/main.js`, `index.html`, `src/ui/app.css` | Interface and saved settings |
+| `src/data/flat-data.js` | Rooms, walls, openings: source of truth |
+| `src/data/flat-furniture.js` | Every furniture and joinery item with its printed dimensions |
+| `src/data/materials.js` | Chosen laminates, granite, handles and fabric, and which piece uses what |
+| `src/ui/materials-panel.js` | The Materials panel |
+| `src/data/plan2d.js`, `minimap.js`, `units.js` | 2D plan, minimap, unit formatting |
+| `src/engine/build/shell.js` | Walls, doors, windows, false ceiling, lamps, pipes |
+| `src/engine/build/furniture.js`, `joinery.js`, `plants.js` | Kitchen, wardrobes, furniture, plants |
+| `src/engine/build/palette.js` | All colours and finishes |
+| `src/engine/scene.js`, `materials.js`, `player.js`, `notes.js` | Rendering, reflections, walking, 3D dimensions |
+| `tools/bake/` | Light baker |
+| `spec/` | Notes transcribed from the plan, screenshots and photos. Specs 70 and up describe the previous engine. |
 
-## Verifying changes
+## Checks
 
 ```bash
-node --check src/main.js && node --check src/data/units.js && node --check src/data/flat-data.js \
-  && node --check src/data/flat-furniture.js && node --check src/data/plan2d.js
-node tools/check-data.mjs
-npm run build
+npm run check                    # data: mirroring, door swings, overlaps, ceiling height, every room reachable
+npm run build && npm test        # drives the built site as a laptop and a phone
+node tools/shots.mjs out '{"night":true}' living kitchen   # screenshots
 ```
-
-The second command re-validates the data model (dimensions, furniture containment, opening
-placement, provenance counts, layer/openable-part validity) and prints `ALL CHECKS PASSED` on
-success. The build is the real syntax/bundling check for `src/engine/scene.js` (ESM + bundler
-resolution for `three/addons/*` and `@dimforge/rapier3d-compat` means a standalone `node --check`
-isn't a meaningful check for that file alone).

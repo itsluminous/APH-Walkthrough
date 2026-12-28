@@ -19,6 +19,7 @@
 // Exports init(container, FLAT, state) and update(state) per the task contract.
 
 import { fmt, fmtDims } from './units.js';
+import { workOf, FINISHES, label } from './materials.js';
 
 // ---------------------------------------------------------------- module state (per init; single instance expected)
 let el = null;        // container element
@@ -745,14 +746,11 @@ function showTooltipFor(it, clientX, clientY) {
   const tip = ensureTooltip();
   const rect = el.getBoundingClientRect();
   const provColor = PROV_COLOR[it.provenance] || PROV_COLOR.derived;
-  const sources = Array.isArray(it.source) ? it.source.join(', ') : (it.source || '—');
   tip.innerHTML = `
     <div style="font-weight:600;margin-bottom:3px;">${it.name}</div>
     <div>${fmtDims(it.w, it.d, it.h, currentState.unit)}</div>
     <div style="margin:3px 0;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${provColor};margin-right:5px;"></span>${it.provenance}</div>
-    <div style="color:#aaa;">material: ${it.material?.body || '—'}</div>
-    <div style="color:#aaa;">source: ${sources}</div>
-    ${it.notes ? `<div style="color:#999;margin-top:3px;font-size:11px;">${it.notes}</div>` : ''}
+    ${(workOf(it.id)?.parts || []).map(([p, f]) => `<div style="color:#cfcac3;">${p}: ${label(FINISHES[f])}</div>`).join('')}
   `;
   let x = clientX - rect.left + 14;
   let y = clientY - rect.top + 14;
@@ -882,10 +880,11 @@ function onDblClick(e) {
 function onClick(e) {
   if (e.pointerType === 'touch' || e.detail === 0) {
     const it = furnitureAtClientPoint(e.clientX, e.clientY);
-    if (it) { showTooltipFor(it, e.clientX, e.clientY); return; }
+    if (it) { showTooltipFor(it, e.clientX, e.clientY); el.dispatchEvent(new CustomEvent('plan-item', { detail: it })); return; }
   }
   // tapping empty space dismisses tooltip
   const it = furnitureAtClientPoint(e.clientX, e.clientY);
+  if (it) el.dispatchEvent(new CustomEvent('plan-item', { detail: it }));
   if (!it) hideTooltip();
 }
 
@@ -912,7 +911,7 @@ function onKeyDown(e) {
 function handleResize() {
   const rect = el.getBoundingClientRect();
   viewW = Math.max(1, Math.round(rect.width));
-  viewH = Math.max(1, Math.round(rect.height));
+  viewH = Math.max(1, Math.round(rect.height - (parseFloat(getComputedStyle(el).paddingTop) || 0)));
   svg.setAttribute('width', viewW);
   svg.setAttribute('height', viewH);
   svg.setAttribute('viewBox', `0 0 ${viewW} ${viewH}`);

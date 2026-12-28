@@ -2,21 +2,25 @@
   "name": "aph-walkthrough",
   "version": "2.0.0",
   "private": true,
-  "description": "An interactive, dimensionally-accurate first-person walkthrough and 2D floor plan of one specific flat: Adarsh Park Heights, 3 BHK Type D, Bangalore, as laid out by the owner's interior designer. Vite + three.js + Rapier physics.",
+  "description": "Interactive 3D walkthrough and 2D plan of one flat: Adarsh Park Heights, 3 BHK Type D. Vite + three.js with path-traced baked light.",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check": "node tools/check-data.mjs",
+    "bake": "node tools/bake/run.mjs",
+    "test": "node tools/e2e.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@dimforge/rapier3d-compat": "^0.21.0",
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "playwright": "^1.66.0",
+    "three-mesh-bvh": "^0.10.1",
     "vite": "^8.3.5"
   }
 }

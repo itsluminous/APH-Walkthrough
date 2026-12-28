@@ -2,263 +2,60 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Adarsh Park Heights — 3 BHK Type D Viewer</title>
-<!-- Inline data-URI favicon: avoids a /favicon.ico 404 (the brief's "zero console errors" bar
-     treats a 404 network log as a console error) without shipping a separate binary asset. -->
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%230d0e10'/%3E%3Cpath d='M50 18 L82 44 L82 86 L18 86 L18 44 Z' fill='none' stroke='%23e0552d' stroke-width='7'/%3E%3C/svg%3E">
-
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
-<!-- Reference stylesheet, adopted verbatim (spec/72 §7) — the HUD/pause-card/minimap/toggles DOM
-     below uses the SAME class names this stylesheet targets (.overlay/.card/.keys/.toggles/
-     .minimap/.crosshair/.prompt/etc). Loaded before the app's own <style> block so our additions
-     (2D floor-plan overlay, provenance legend, I/F/U extra toggle rows, mobile joystick sizing —
-     none of which existed in the reference) can layer on top without fighting specificity. -->
-<link rel="stylesheet" href="/src/ui/reference.css">
-<style>
-  /* ---------------------------------------------------------------------------------------
-     This block holds ONLY what reference.css does not cover: our app-specific additions
-     (2D floor-plan overlay + its toolbar, provenance legend, the I/F/U extra toggle rows and
-     their kbd chips, mobile joystick-zone sizing/help overlay) plus small var/base-reset
-     scaffolding reference.css's own :root doesn't set (accent colour, provenance colours,
-     touch target size). Anything that duplicated a reference.css rule for #hud/.card/.toggles/
-     .minimap/.crosshair/.prompt/.keys has been removed — those are reference.css's now.
-     --------------------------------------------------------------------------------------- */
-  :root {
-    --accent: #e0552d;
-    --accent-dim: rgba(224, 85, 45, .18);
-    --hairline: #f4f1ea24;
-    --hairline-strong: rgba(244, 241, 234, .3);
-    --panel-bg: #0e0f129e;
-    --panel-blur: blur(6px);
-    --touch: 44px;
-    --prov-measured: #3BA55D;
-    --prov-brochure: #E0A526;
-    --prov-derived: #9AA0A6;
-    --fade: 350ms ease;
-  }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #app { position: fixed; inset: 0; }
-
-  /* ---------------- 3D stage ---------------- */
-  #view3d { position: absolute; inset: 0; background: #05060a; transition: filter var(--fade); }
-  #view3d.is-blurred { filter: blur(14px) brightness(.55) saturate(.85); }
-  .placeholder-msg {
-    position: absolute; inset: 0;
-    display: flex; align-items: center; justify-content: center;
-    color: var(--muted); font-size: 14px; text-align: center; padding: 24px;
-    background: #05060a;
-  }
-
-  /* ---------------- 2D overlay view (our app's own — no reference equivalent) ---------------- */
-  #view2dOverlay {
-    position: fixed; inset: 0; z-index: 60;
-    display: flex; flex-direction: column;
-    background: #0d0e10;
-    opacity: 0; visibility: hidden; pointer-events: none;
-    transition: opacity var(--fade);
-  }
-  #view2dOverlay.is-open { opacity: 1; visibility: visible; pointer-events: auto; }
-  #view2d { position: relative; flex: 1 1 auto; min-height: 0; }
-
-  #plan2dBar {
-    flex: 0 0 auto;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-    padding: 10px 14px;
-    padding-top: max(10px, env(safe-area-inset-top));
-    background: var(--panel-bg);
-    backdrop-filter: var(--panel-blur); -webkit-backdrop-filter: var(--panel-blur);
-    border-bottom: 1px solid var(--hairline);
-  }
-  .btn {
-    min-height: var(--touch); min-width: var(--touch);
-    padding: 8px 14px; font-size: 13px; font-weight: 500;
-    border-radius: 8px; border: 1px solid var(--hairline-strong);
-    background: rgba(244, 241, 234, .05); color: var(--ink);
-    cursor: pointer; transition: background var(--fade), border-color var(--fade);
-  }
-  .btn:hover { background: rgba(244, 241, 234, .1); }
-  .btn[aria-pressed="true"] { background: var(--accent-dim); border-color: var(--accent); color: var(--ink); }
-  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff8f4; font-weight: 600; }
-  .btn-primary:hover { background: #ea633a; }
-  select.btn { appearance: none; max-width: 190px; }
-  #plan2dBar .spacer { flex: 1 1 auto; min-width: 0; }
-
-  .legend { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
-  .legend .chip { display: flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; background: rgba(244, 241, 234, .05); border: 1px solid var(--hairline); }
-  .legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
-  .legend .dot.measured { background: var(--prov-measured); }
-  .legend .dot.brochure { background: var(--prov-brochure); }
-  .legend .dot.derived { background: var(--prov-derived); }
-  @media (max-width: 640px) {
-    .legend { width: 100%; order: 10; }
-    #plan2dBar .spacer { display: none; }
-  }
-
-  /* ---------------- room bar (reference text format "<flat> · <room>"; reference.css has no
-     dedicated rule for it since it's rendered inside .room in the minimap there — we show it as
-     a separate top-centre pill, matching the screenshots' room-bar placement) ----------------
-     CORRECTION (fidelity QA): the reference does NOT have a separate top-centre room pill at
-     all — re-checking the actual exported Walkthrough.html confirms room text renders only once,
-     inside the minimap's own `.room` div (now wired correctly via #minimapRoomLabel, which reads
-     the same text as this element with correct sentence case). This element duplicated that text
-     in an invented location AND in the wrong case (its own text-transform:uppercase, which the
-     reference's `.room` selector never applies), both found by directly comparing this stage's
-     screenshots against the reference's: "TYPE D · GUEST BEDROOM" (ours, before this fix) vs
-     "Flat 04 · Master Bedroom" (reference) — hid rather than deleted, since main.js still writes
-     to it and nothing is harmed by leaving the write in place. */
-  #roomBar { display: none; }
-  #roomBar-unused {
-    position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
-    padding: 7px 18px;
-    font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
-    color: var(--ink);
-    background: var(--panel-bg);
-    backdrop-filter: var(--panel-blur); -webkit-backdrop-filter: var(--panel-blur);
-    border: 1px solid var(--line); border-radius: 999px;
-    white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis;
-    pointer-events: none; z-index: 6;
-  }
-
-  #hud { position: absolute; inset: 0; z-index: 20; pointer-events: none; opacity: 1; transition: opacity var(--fade); }
-  #hud.is-hidden { opacity: 0; }
-  #hud > * { pointer-events: auto; }
-
-  /* extra toggle rows (I/F/U) beyond the reference's 3 (N/T/L) — styled identically via the
-     SAME .toggles .menu button classes reference.css defines; nothing new to declare here. */
-
-  /* ---------------- help overlay (our own — no reference equivalent, keeps the project's
-     accuracy/provenance note which the reference obviously has no need for) ---------------- */
-  #helpOverlay {
-    position: fixed; inset: 0; z-index: 100;
-    background: rgba(5, 6, 8, .78);
-    display: flex; align-items: center; justify-content: center;
-    padding: 20px;
-    opacity: 0; visibility: hidden; pointer-events: none;
-    transition: opacity var(--fade), visibility var(--fade);
-  }
-  #helpOverlay.is-open { opacity: 1; visibility: visible; pointer-events: auto; }
-  #helpPanel {
-    background: #15161a; color: var(--ink);
-    border-radius: 14px; max-width: 560px; width: 100%; max-height: 85vh;
-    overflow-y: auto; padding: 24px 26px; position: relative;
-    border: 1px solid var(--line);
-  }
-  #helpPanel h2 { font-size: 18px; margin-bottom: 4px; }
-  #helpPanel h3 { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 18px 0 8px; }
-  #helpPanel p, #helpPanel li { font-size: 13px; line-height: 1.55; color: rgba(244, 241, 234, .82); }
-  #helpPanel ul { padding-left: 18px; margin: 4px 0; }
-  #helpPanel a { color: var(--accent); }
-  #helpClose {
-    position: absolute; top: 14px; right: 14px;
-    min-height: 32px; min-width: 32px;
-    background: rgba(244, 241, 234, .06); border: 1px solid var(--hairline-strong); border-radius: 8px;
-    color: var(--ink); cursor: pointer; font-size: 15px;
-  }
-  .caveat {
-    margin-top: 16px; padding: 12px 14px; border-radius: 10px;
-    background: rgba(224, 165, 38, .08); border: 1px solid rgba(224, 165, 38, .3);
-    color: #e8d89a; font-size: 12px; line-height: 1.5;
-  }
-
-  .view-hidden { display: none !important; }
-
-  @media (max-width: 480px) {
-    #roomBar { font-size: 10px; padding: 6px 12px; max-width: calc(100vw - 110px); }
-  }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#f3efe8">
+<title>Our home: Adarsh Park Heights, 3 BHK Type D</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23b4552d'/%3E%3Cpath d='M50 22 80 47v31H20V47z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/src/ui/app.css">
 </head>
 <body>
-<div id="app">
+<div id="view3d" aria-label="3D walkthrough"></div>
+<div id="view2d" aria-label="Floor plan" hidden></div>
 
-  <!-- ====== 3D stage (always mounted once entered; blurred behind the pause card) ====== -->
-  <div id="view3d"><div class="placeholder-msg">Loading walkthrough…</div></div>
-
-  <!-- ====== In-game HUD — class names match spec/72 §7's reference DOM ====== -->
-  <div id="hud" class="is-hidden" aria-hidden="true">
-    <div id="roomBar">Type D</div>
-    <div class="crosshair"></div>
-    <div class="prompt" id="interactPrompt" style="display:none"><kbd>E</kbd> <span id="interactPromptText">open / close</span></div>
-
-    <button id="btnPause" class="pause" title="Pause" aria-label="Pause"><span></span><span></span><span></span></button>
-    <button id="btnHelp" class="help" title="Help" aria-label="Help">?</button>
-
-    <details class="toggles" id="settingsDetails">
-      <summary><span class="settings-label">Settings</span> ⚙</summary>
-      <div class="menu">
-        <button id="toggleNight" aria-pressed="false">Day / night <kbd>N</kbd></button>
-        <button id="toggleDimensions" aria-pressed="false">Dimensions <kbd>T</kbd></button>
-        <button id="toggleLabels" aria-pressed="false">Room labels <kbd>L</kbd></button>
-        <button id="toggleInterior" aria-pressed="true">Interior (built-in) <kbd>I</kbd></button>
-        <button id="toggleFurniture" aria-pressed="true">Furniture (loose) <kbd>F</kbd></button>
-        <button id="toggleUnits" aria-pressed="false"><span id="unitsLabel">Units: ft-in</span> <kbd>U</kbd></button>
-      </div>
-    </details>
-
-    <div class="minimap" id="minimapWrap" style="width:210px;height:210px" title="Open floor plan" role="button" tabindex="0" aria-label="Open floor plan">
-      <div class="room" id="minimapRoomLabel"></div>
-    </div>
-    <div class="w3d-joy-zone"></div>
+<header id="bar" class="hud">
+  <div class="seg" role="group" aria-label="View">
+    <button id="btn3d" aria-pressed="true">3D<span class="wide"> walk</span></button><button id="btn2d" aria-pressed="false"><span class="wide">Floor plan</span><span class="slim">Plan</span></button>
   </div>
-
-  <!-- ====== Pause card (landing) — .overlay > .card, matching spec/72 §7 ====== -->
-  <div id="pauseCard" class="overlay">
-    <div class="card" id="pauseCardPanel">
-      <div class="eyebrow">Adarsh Park Heights · 3 BHK Type D</div>
-      <h1>Walkthrough</h1>
-      <p class="lede">A dimensionally-accurate first-person tour of the flat, built from the architect's plan and the designer's own site measurements.</p>
-      <button id="btnEnter" class="enter resume">Resume walkthrough</button>
-      <div class="flats single">
-        <button id="btnOpenPlan" class="enter flat"><span class="num">2D</span><span class="meta">Open floor plan</span></button>
-      </div>
-      <ul class="keys">
-        <li><span class="key-combo"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span> Move</li>
-        <li><kbd>Shift</kbd> Run</li>
-        <li><kbd>E</kbd> Open / close door, shutter or drawer</li>
-        <li><kbd>Esc</kbd> Pause</li>
-        <li><kbd>M</kbd> Floor plan</li>
-        <li><kbd>N</kbd> Day / night</li>
-        <li><kbd>T</kbd> Dimensions</li>
-        <li><kbd>L</kbd> Room labels</li>
-        <li><kbd>I</kbd> Toggle interior (built-in)</li>
-        <li><kbd>F</kbd> Toggle furniture (loose)</li>
-        <li><kbd>U</kbd> Cycle units</li>
-      </ul>
-    </div>
+  <label class="pick"><span class="sr">Go to room</span><select id="rooms" aria-label="Go to room"></select></label>
+  <button id="btnMat" class="chip" data-key="materials" aria-controls="mat" title="What is each piece made of? (C)">Materials</button>
+  <span class="grow"></span>
+  <button id="btnMenu" class="chip only-small" aria-expanded="false" aria-controls="toggles" aria-label="Options"><span class="wide">Options</span><span class="slim">☰</span></button>
+  <div id="toggles" class="toggles">
+    <button data-key="interior" title="Wardrobes, kitchen, false ceiling and other built-in work (I)">Interior</button>
+    <button data-key="furniture" title="Sofa, bed, tables, plants, appliances (F)">Furniture</button>
+    <button data-key="dimensions" title="Show measurements (T)">Dimensions</button>
+    <button data-key="labels" title="Room names (L)">Labels</button>
+    <button data-key="night" title="Day or night (N)">Night</button>
+    <button id="btnUnits" title="Change units (U)">ft-in</button>
+    <button id="btnHelp" title="Controls (H)" aria-label="Controls"></button>
   </div>
+</header>
 
-  <!-- ====== 2D floor-plan overlay (our app's own screen, no reference equivalent) ====== -->
-  <div id="view2dOverlay" aria-hidden="true">
-    <div id="plan2dBar" role="toolbar" aria-label="Floor plan controls">
-      <button id="btnBackToWalk" class="btn" title="Back to walkthrough">← Walkthrough</button>
-      <button id="btnInterior" class="btn" aria-pressed="true" title="Toggle built-in furniture visibility">Interior</button>
-      <button id="btnFurniture" class="btn" aria-pressed="true" title="Toggle loose furniture visibility">Furniture</button>
-      <button id="btnDimensions" class="btn" aria-pressed="false" title="Toggle dimension labels">Dimensions</button>
-      <button id="btnUnits" class="btn" title="Cycle units: ft-in / inches / mm">Units: ft-in</button>
-      <select id="roomSelect" class="btn" title="Jump to room">
-        <option value="">Jump to room…</option>
-      </select>
-      <div class="spacer"></div>
-      <div class="legend" aria-label="Dimension provenance legend">
-        <span class="chip"><span class="dot measured"></span>measured</span>
-        <span class="chip"><span class="dot brochure"></span>brochure</span>
-        <span class="chip"><span class="dot derived"></span>derived / inferred / estimated</span>
-      </div>
-    </div>
-    <div id="view2d"><div class="placeholder-msg">Loading 2D plan…</div></div>
-  </div>
-
+<div class="hud three">
+  <div id="cross" aria-hidden="true"></div>
+  <div id="prompt" hidden><kbd>E</kbd><span></span><i><kbd>C</kbd> Materials</i></div>
+  <button id="mini" aria-label="Open floor plan"></button>
+  <div id="joy" hidden><i></i></div>
+  <div id="joyhint" aria-hidden="true"><i></i>Drag here to walk</div>
 </div>
+<aside id="mat" class="hud" aria-label="Materials" hidden></aside>
+<div id="legend" class="hud two"><span><i class="m"></i>measured by designer</span><span><i class="b"></i>brochure</span><span><i class="d"></i>worked out or estimated</span></div>
+<div id="toast" role="status" hidden></div>
 
-<div id="helpOverlay" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
-  <div id="helpPanel">
-    <button id="helpClose" aria-label="Close help">&times;</button>
-    <div id="helpContent"><h2 id="helpTitle">Help</h2><p>Loading…</p></div>
+<div id="card" role="dialog" aria-modal="true" aria-labelledby="ttl">
+  <div class="panel">
+    <p class="eyebrow">Adarsh Park Heights · 3 BHK Type D</p>
+    <h1 id="ttl">Walk through our home</h1>
+    <div id="load"><div class="track"><i></i></div><p>Loading…</p></div>
+    <div id="go" hidden>
+      <button id="enter" class="primary">Step inside</button>
+      <button id="enterEmpty" class="plain">See the empty flat</button>
+    </div>
+    <ul class="keys desk"><li><b><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></b>walk, <kbd>Shift</kbd> to hurry</li><li><b>Mouse</b>look around</li><li><b>Click or <kbd>E</kbd></b>open doors, cupboards, drawers</li><li><b><kbd>C</kbd></b>what each piece is made of</li><li><b><kbd>Esc</kbd></b>free the mouse</li></ul>
+    <ul class="keys touch"><li><b>Left thumb</b>drag to walk</li><li><b>Right thumb</b>drag to look around</li><li><b>Tap</b>open doors, cupboards, drawers</li><li><b>Materials</b>then tap a piece to see its finishes</li></ul>
+    <p class="fine">Living, kitchen, foyer and joinery follow the designer's printed measurements. Bedroom and bathroom sizes come from the builder's brochure.</p>
   </div>
 </div>
-
 <script type="module" src="/src/main.js"></script>
 </body>
 </html>
