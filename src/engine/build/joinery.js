@@ -19,11 +19,11 @@ export function shutter(F, u0, u1, z0, z1, side, o = {}) {
   const free = side === 'L' ? b : a, s = side === 'L' ? -1 : 1;
   if (o.bar) bar(F, free + s * 1.3, o.bar[0], o.bar[1], part, o.barMat, o.lock !== false);
   if (o.knob) knob(F, free + s * 1.6, o.knob, part, o.knobMat);
-  if (o.lip) lip(F, free + s * 3, o.lip, part, 5, o.lipUp);
+  if (o.lip) for (const z of [o.lip, o.lip2]) if (z) lip(F, free + s * 1.35, z, part, 2.6, z === o.lip2 ? -1 : 1); // cut handle shared by the pair, across the meeting line
   return part;
 }
 // n equal shutters, hinged as pairs from the left
-export function row(F, u0, u1, z0, z1, n, o = {}) { const w = (u1 - u0) / n; for (let i = 0; i < n; i++) shutter(F, u0 + i * w, u0 + (i + 1) * w, z0, z1, i % 2 && !(o.lastAlone && i === n - 1) ? 'R' : i === n - 1 && n % 2 ? (o.lastSide || 'R') : 'L', o); }
+export function row(F, u0, u1, z0, z1, n, o = {}) { const w = (u1 - u0) / n; for (let i = 0; i < n; i++) shutter(F, u0 + i * w, u0 + (i + 1) * w, z0, z1, i % 2 && !(o.lastAlone && i === n - 1) ? 'R' : i === n - 1 && n % 2 ? (o.lastSide || 'R') : 'L', o.bar ? { ...o, lock: o.lock !== false && i % 2 === 1 } : o); } // one lock per pair, on the right shutter
 export function bays(F, list, u0, z0, z1, o) { let u = u0; for (const [w, n, side] of list) { if (n === 1) shutter(F, u, u + w, z0, z1, side || 'R', o); else row(F, u, u + w, z0, z1, n, o); u += w; } }
 
 export function drawer(F, u0, u1, z0, z1, depth, o = {}) {
@@ -35,13 +35,37 @@ export function drawer(F, u0, u1, z0, z1, depth, o = {}) {
   if (o.profile) F.box('copper', u0 + G, u1 - G, z1 - 0.75, z1 - G, -0.18, 0.02, P);
   return part;
 }
-// open-front box: outer skin + lined inside
+// open-front box: outer skin + lined inside. noL / noR leave that end open (L-shaped corner units)
 export function carcass(F, u0, u1, z0, z1, D, o = {}) {
-  const t = 0.7, m = o.mat || 'carcass', im = o.inside || m, d0 = o.d0 ?? 0.8, inner = o.closed !== false, I = { inner, r: 0.03, seg: 12 };
-  F.box(m, u0, u0 + t, z0, z1, d0, D, { innerF: inner ? 'RF' : '', r: 0.04 }); F.box(m, u1 - t, u1, z0, z1, d0, D, { innerF: inner ? 'LF' : '', r: 0.04 });
-  F.box(m, u0 + t, u1 - t, z1 - t, z1, d0, D, { innerF: inner ? 'BF' : '', r: 0.04 }); F.box(m, u0 + t, u1 - t, z0, z0 + t, d0, D, { innerF: inner ? 'TF' : '', r: 0.04 });
-  F.box(im, u0 + t, u1 - t, z0 + t, z1 - t, D - 0.4, D, { ...I, skip: 'K' });
-  for (const s of o.shelves || []) { const [z, a = u0 + t, b = u1 - t] = Array.isArray(s) ? s : [s]; F.box(o.shelfMat || im, a, b, z, z + t, d0 + 0.6, D - 0.4, I); }
+  const t = 0.7, m = o.mat || 'carcass', im = o.inside || m, d0 = o.d0 ?? 0.8, inner = o.closed !== false, I = { inner, r: 0.03, seg: 12 }, a0 = o.noL ? u0 : u0 + t, b0 = o.noR ? u1 : u1 - t;
+  if (!o.noL) F.box(m, u0, u0 + t, z0, z1, d0, D, { innerF: inner ? 'RF' : '', r: 0.04 }); if (!o.noR) F.box(m, u1 - t, u1, z0, z1, d0, D, { innerF: inner ? 'LF' : '', r: 0.04 });
+  F.box(m, a0, b0, z1 - t, z1, d0, D, { innerF: inner ? 'BF' : '', r: 0.04 }); F.box(m, a0, b0, z0, z0 + t, d0, D, { innerF: inner ? 'TF' : '', r: 0.04 });
+  if (im !== m) { const l = 0.05, L = { inner, r: 0, seg: 12 }, f = d0 + 0.12, k = D - 0.4; // laminate on every inside face, plain edge band at the front
+    if (!o.noL) F.box(im, a0, a0 + l, z0 + t, z1 - t, f, k, { ...L, skip: 'LKTB' }); if (!o.noR) F.box(im, b0 - l, b0, z0 + t, z1 - t, f, k, { ...L, skip: 'RKTB' });
+    F.box(im, a0, b0, z1 - t - l, z1 - t, f, k, { ...L, skip: 'TKLR' }); F.box(im, a0, b0, z0 + t, z0 + t + l, f, k, { ...L, skip: 'BKLR' }); }
+  F.box(im, a0, b0, z0 + t, z1 - t, D - 0.4, D, { ...I, skip: 'K' });
+  for (const s of o.shelves || []) { const [z, a = a0, b = b0] = Array.isArray(s) ? s : [s]; F.box(o.shelfMat || im, a, b, z, z + t, d0 + 0.6, D - 0.4, I); }
   for (const [u, a = z0 + t, b = z1 - t] of (o.div || []).map((q) => (Array.isArray(q) ? q : [q]))) F.box(im, u - t / 2, u + t / 2, a, b, d0 + 0.2, D - 0.4, I);
-  if (o.rods) for (const [a, b, z] of o.rods) F.cyl('steel', (a + b) / 2, z, D / 2, 0.45, b - a, 'x', { inner, seg: 10 });
+}
+// fills one bay from the top down with the clear heights printed in the drawings.
+// cell: number | { h, rod } | { h, drawer: front width, lock } | { h, split: [cells, cells] }; the last cell takes what is left
+export function cells(F, a, b, z0, z1, D, list, o = {}) {
+  const t = 0.7, m = o.mat || 'linenGrey', I = { inner: true, r: 0.03, seg: 12 }, f = 1.4; let z = z1;
+  list.forEach((c, i) => {
+    const q = typeof c === 'number' ? { h: c } : c, last = i === list.length - 1, lo = last ? z0 : z - q.h;
+    if (!last) F.box(m, a, b, lo - t, lo, o.f ?? f, D - 0.4, I);
+    if (q.rod) F.cyl('steel', (a + b) / 2, z - 2.6, D / 2, 0.45, b - a, 'x', { inner: true, seg: 10 });
+    if (q.split) { const u = (a + b) / 2; F.box(m, u - t / 2, u + t / 2, lo, z, f, D - 0.4, I); cells(F, a, u - t / 2, lo, z, D, q.split[0], o); cells(F, u + t / 2, b, lo, z, D, q.split[1], o); }
+    if (q.drawer) insetDrawer(F, a, b, lo, z, D, q, m);
+    z = lo - t;
+  });
+}
+function insetDrawer(F, a, b, z0, z1, D, q, m) { // drawer behind the shutters, between two packing strips
+  const s = Math.max(0.1, (b - a - q.drawer) / 2), u0 = a + s, u1 = b - s, zt = z1 - (q.lock ? 0.15 : 0.9), f = 1.4, I = { inner: true, r: 0.03 };
+  F.box(m, a, u0 - 0.06, z0, z1, f + 0.1, D - 0.4, I); F.box(m, u1 + 0.06, b, z0, z1, f + 0.1, D - 0.4, I);
+  const part = F.slide(u0, u1, z0, zt, 14, { label: 'drawer', d: f }), Q = { ...I, part }, u = (u0 + u1) / 2;
+  F.box(m, u0, u1, z0 + 0.1, zt, f, f + 0.7, Q); for (const [x, y] of [[u0, u0 + 0.5], [u1 - 0.5, u1]]) F.box(m, x, y, z0 + 0.3, zt - 0.8, f + 0.7, D - 2, Q);
+  F.box(m, u0, u1, z0 + 0.3, z0 + 0.7, f + 0.7, D - 2, Q); F.box(m, u0, u1, z0 + 0.3, zt - 0.8, D - 2.5, D - 2, Q);
+  if (q.lock) { F.box('black', u - 1.9, u + 1.9, (z0 + zt) / 2 - 0.9, (z0 + zt) / 2 + 0.1, f - 0.6, f, { ...Q, r: 0.12 }); F.cyl('black', u, (z0 + zt) / 2 + 1.2, f - 0.05, 0.4, 0.14, 'z', { inner: true, part, seg: 12 }); }
+  else F.box('plateDark', u - 3, u + 3, zt - 1.1, zt + 0.02, f - 0.03, f + 0.3, { ...Q, r: 0 }); // hand slot in the top edge
 }

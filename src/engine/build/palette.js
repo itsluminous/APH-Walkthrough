@@ -22,7 +22,6 @@ export const PALETTE = {
   carcass:     { color: 0xeeebe3, rough: 0.55 },                    // standard off white
   linenGrey:   { color: 0xffffff, albedo: 0xa3a3a1, rough: 0.7, tex: 'linenLam', tint: 0xadadab },  // 7415 SF
   linenBeige:  { color: 0xffffff, albedo: 0xc8bdaf, rough: 0.7, tex: 'linenLam', tint: 0xd4c8ba },  // 1111 SF
-  oak:         { color: 0xffffff, albedo: 0xdcb98f, rough: 0.5, tex: 'oak' },    // 359 DD Delfos Ash
   wood:        { color: 0xffffff, albedo: 0xb98a65, rough: 0.48, tex: 'walnut' }, // 734 TD Clorofilla Teak
   woodDark:    { color: 0x9c8c82, albedo: 0x6e4a33, rough: 0.42, tex: 'walnut' },
   wenge:       { color: 0x4d4541, albedo: 0x35281f, rough: 0.45, tex: 'walnut' },

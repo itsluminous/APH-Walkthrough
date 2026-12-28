@@ -3,7 +3,6 @@
 // status: 'open' = not chosen yet, 'client' = supplied by the owner, 'check' = sheet needs confirming.
 export const FINISHES = {
   teak:   { code: '734 TD', name: 'Clorofilla Teak', kind: 'Fine Touch wood laminate', pal: 'wood' },
-  ash:    { code: '359 DD', name: 'Delfos Ash', kind: 'Wood laminate', pal: 'oak', status: 'check', note: 'The sheet is captioned 734 TD here, but the sample photographed beside it is 359 DD Delfos Ash, which is also what the 3D views show. Confirm with the designer before ordering.' },
   hgl:    { code: '105 HGL', name: 'Pale Shadow', kind: 'Fine Touch high-gloss laminate', pal: 'cream' },
   zm:     { code: '105 ZM', name: 'Pale Shadow', kind: 'Matt laminate', pal: 'creamMatt' },
   coffee: { code: 'L129', name: 'Cold Coffee', kind: 'Light gloss finish', pal: 'coffee' },
@@ -35,9 +34,9 @@ export const FINISHES = {
 };
 
 const W = (id, room, name, items, parts) => ({ id, room, name, items, parts });
-const wardrobe = (id, room, name, items) => W(id, room, name, items, [['Lower band, end panel and plinth', 'ash'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob'], ['Locks', 'lock']]);
-const dresser = (id, room, items) => W(id, room, 'Dresser and mirror', items, [['Drawer unit', 'ash'], ['Mirror frame', 'zm'], ['Mirror', 'mirror'], ['Inside', 'linenB'], ['Handles', 'cut']]);
-const vanity = (id, room, items, wood) => W(id, room, 'Vanity', items, [[wood === 'ash' ? 'Top band and open shelf' : 'Top band', wood], ['Shutters', 'hgl'], ['Inside', 'white'], ['Handles', 'cut']]);
+const wardrobe = (id, room, name, items) => W(id, room, name, items, [['Lower band, end panel and plinth', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob'], ['Locks', 'lock']]);
+const dresser = (id, room, items) => W(id, room, 'Dresser and mirror', items, [['Drawer unit', 'teak'], ['Mirror frame', 'zm'], ['Mirror', 'mirror'], ['Inside', 'linenB'], ['Handles', 'cut']]);
+const vanity = (id, room, items, open) => W(id, room, 'Vanity', items, [[open ? 'Top band and open shelf' : 'Top band', 'teak'], ['Shutters', 'hgl'], ['Inside', 'white'], ['Handles', 'cut']]);
 
 export const WORKS = [
   W('foyer', 'foyer', 'Shoe rack, bench and tall unit', ['foy_bench', 'foy_shoerack', 'foy_tallunit'], [['Wood parts', 'teak'], ['Light shutters', 'hgl'], ['Inside', 'white'], ['Seat', 'ibiza'], ['Handles', 'cut']]),
@@ -59,12 +58,12 @@ export const WORKS = [
   W('uwm', 'utility', 'Washing machine box', ['utl_wm_platform'], [['Lid and sides', 'teak']]),
   W('uwall', 'utility', 'Wall cabinet', ['utl_wallcab_end'], [['Shutters', 'mr887'], ['Inside', 'white'], ['Handles', 'ext']]),
   wardrobe('mwardrobe', 'master', 'Wardrobe and loft', ['mas_wardrobe', 'mas_return', 'mas_loft', 'mas_return_loft']), dresser('mdresser', 'master', ['mas_dresser', 'mas_mirror']),
-  vanity('mvanity', 'toilet14', ['mb_vanity'], 'ash'),
-  W('kwardrobe', 'kids', 'Wardrobe and loft', ['kid_wardrobe', 'kid_loft'], [['Lower band and plinth', 'ash'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob']]),
-  W('kstudy', 'kids', 'Study table and overhead', ['kid_nook_table', 'kid_overhead', 'kid_nook_backlight'], [['Table and open shelf', 'ash'], ['Shutters', 'hgl'], ['Inside', 'linenB'], ['Light', 'led'], ['Overhead handles', 'ext']]),
+  vanity('mvanity', 'toilet14', ['mb_vanity'], true),
+  W('kwardrobe', 'kids', 'Wardrobe and loft', ['kid_wardrobe', 'kid_loft'], [['Lower band and plinth', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob']]),
+  W('kstudy', 'kids', 'Study table and overhead', ['kid_nook_table', 'kid_overhead', 'kid_nook_backlight'], [['Table and open shelf', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenB'], ['Light', 'led'], ['Overhead handles', 'ext']]),
   wardrobe('gwardrobe', 'gbd', 'Wardrobe and loft', ['gbd_wardrobe', 'gbd_return', 'gbd_loft', 'gbd_return_loft']), dresser('gdresser', 'gbd', ['gbd_dresser', 'gbd_mirror']),
-  vanity('gvanity', 'toilet9', ['gb_vanity'], 'ash'),
-  vanity('cvanity', 'toilet11', ['cb_vanity'], 'teak'),
+  vanity('gvanity', 'toilet9', ['gb_vanity'], true),
+  vanity('cvanity', 'toilet11', ['cb_vanity'], false),
 ];
 const byItem = new Map(WORKS.flatMap((w) => w.items.map((i) => [i, w])));
 export const workOf = (itemId) => byItem.get(itemId) || null;

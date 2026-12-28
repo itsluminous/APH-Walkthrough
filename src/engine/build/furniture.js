@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { M } from '../coords.js';
-import { shutter, row, bays, drawer, carcass, lip, bar } from './joinery.js';
+import { shutter, row, bays, drawer, carcass, cells, lip, bar } from './joinery.js';
 import { world, wbox, DROP_Z } from './shell.js';
 import { palm, tree, trailing, pampas, vaseFlowers, pot, spiky } from './plants.js';
 
@@ -19,20 +19,29 @@ export function buildFurniture(k, FLAT) {
   k.item = null; k.layer = 'structure';
 }
 
+const FIVE = [15.2, 15.2, 15.2, 15.2, 15.2], KID = [12, { h: 38, rod: 1 }, { h: 6, drawer: 26.1, lock: 1 }, 9.9, 9.9];
 const WBAR = [36, 48]; // 12" wardrobe handle
+// list: [width, shutters, hinge side of a single shutter, cells top to bottom, handleless, no lock]
+// o.corner: that end runs on into the corner (o.ext deep) and is open to the return; o.open: end of a return that opens into that corner; o.fill: strip up to the wall
 const wardrobe = (list, o = {}) => (F, it) => {
-  const W = it.w, D = it.d, sum = list.reduce((s, b) => s + b[0], 0), f = W / sum, L = list.map(([w, n, s]) => [w * f, n, s]), pl = 3.9;
-  F.box('oak', 0, W, 0, pl, 0.6, D, { skip: 'BK', grain: 'h' });
-  let u = 0; const div = [], shelves = [], rods = [];
-  L.forEach(([w], i) => { const a = u + 0.7, b = u + w - 0.35; if (i) div.push(u); for (const z of i % 2 ? [22, 40, 56, 72] : [14, 72]) shelves.push([z, a, b]); if (!(i % 2)) rods.push([a, b, 68]); u += w; });
-  carcass(F, 0, W, pl, it.h, D, { shelves, div, rods, inside: 'linenGrey', mat: 'cream' });
-  bays(F, L, 0, pl, it.h, { mat: 'cream', band: [o.band ?? 24.3, 'oak'], bar: o.bar ?? WBAR, barMat: o.barMat, lock: o.lock });
-  if (o.side) { const L = o.side === 'L', u = L ? -0.06 : W; F.box('oak', u, u + 0.06, 0, pl + 80.1, 0, D, { r: 0 }); F.box('oak', L ? -0.06 : W - 0.6, L ? 0.6 : W + 0.06, it.h, 114.4, 0, D, { r: 0.03 }); } // light wood end towards the dresser
+  const W = it.w, D = it.d, H = it.h, sum = list.reduce((s, b) => s + b[0], 0), f = W / sum, pl = 3.9, x = o.ext ?? 21, cl = o.corner === 'L', cr = o.corner === 'R', ol = o.open === 'L', or = o.open === 'R', band = o.band ?? 24.3;
+  F.box('wood', 0, W, 0, pl, 0.6, D, { skip: 'BK', grain: 'h' });
+  const z0 = pl + 0.7, z1 = H - 0.7, div = []; let u = 0;
+  list.forEach(([w0, n, side, cs, plain, nolock], i) => {
+    const w = w0 * f, first = !i, last = i === list.length - 1, a = first ? (cl ? 0 : ol ? -0.8 : 0.7) : u + 0.35, b = last ? u + w - (cr ? 0 : or ? -0.8 : 0.7) : u + w - 0.35; if (!first) div.push(u);
+    cells(F, a, b, z0, z1, D, cs);
+    const S = { mat: 'cream', band: [band, 'wood'], bar: plain ? null : o.bar ?? WBAR, lock: nolock ? false : o.lock }; bays(F, [[w, n, side]], u, pl, H, S); u += w;
+  });
+  carcass(F, cl ? -x : ol ? -0.8 : 0, cr ? W + x : or ? W + 0.8 : W, pl, H, D, { div, inside: 'linenGrey', mat: 'cream', noL: ol, noR: or });
+  if (cr) cells(F, W, W + x - 0.7, z0, z1, D, list[list.length - 1][3], { f: 0.8 }); if (cl) cells(F, 0.7 - x, 0, z0, z1, D, list[0][3], { f: 0.8 });
+  if (o.fill) { const [a, b] = o.open === 'L' ? [W, W + o.fill] : [-o.fill, 0]; F.box('wood', a, b, 0, pl, 0.6, 1.4, { grain: 'h' }); F.box('wood', a, b, pl, band, 0, 0.75); F.box('cream', a, b, band, H, 0, 0.75); }
+  if (o.side) { const L = o.side === 'L', v = L ? -0.06 : W; F.box('wood', v, v + 0.06, 0, H, 0, D, { r: 0 }); F.box('wood', L ? -0.06 : W - 0.6, L ? 0.6 : W + 0.06, H, 114.4, 0, D, { r: 0.03 }); } // wood end panel towards the dresser
 };
 const loft = (list, o = {}) => (F, it) => {
-  const W = it.w, D = it.d, z0 = it.elevation, z1 = z0 + it.h, sum = list.reduce((s, b) => s + b[0], 0), L = list.map(([w, n, s]) => [w * W / sum, n, s]);
-  carcass(F, 0, W, z0, z1, D, { mat: o.mat || 'cream', inside: o.mat ? 'carcass' : 'linenGrey', shelves: [] });
-  bays(F, L, 0, z0, z1, { mat: o.mat || 'cream', knob: z0 + (o.kz ?? 2.2), knobMat: o.knobMat });
+  const W = it.w, D = it.d, z0 = it.elevation, z1 = z0 + it.h, sum = list.reduce((s, b) => s + b[0], 0), L = list.map(([w, n, s]) => [w * W / sum, n, s]), x = o.ext ?? 21, ol = o.open === 'L', or = o.open === 'R', mat = o.mat || 'cream';
+  carcass(F, o.corner === 'L' ? -x : ol ? -0.8 : 0, o.corner === 'R' ? W + x : or ? W + 0.8 : W, z0, z1, D, { mat, inside: o.mat ? 'carcass' : 'linenGrey', noL: ol, noR: or });
+  if (o.fill) F.box(mat, ...(ol ? [W, W + o.fill] : [-o.fill, 0]), z0, z1, 0, 0.75);
+  bays(F, L, 0, z0, z1, { mat, knob: z0 + (o.kz ?? 2.2), knobMat: o.knobMat });
 };
 const legs = (F, W, D, z, us) => { for (const u of us || [3, W - 3]) for (const d of [3, D - 3]) { F.cyl('black', u, z / 2, d, 0.8, z, 'y'); F.cyl('black', u, 0.4, d, 1.3, 0.8, 'y'); } };
 const slab = (F, mat, u0, u1, z0, z1, d0, d1) => F.box(mat, u0, u1, z0, z1, d0, d1, { r: 0.12, seg: 10 });
@@ -47,21 +56,29 @@ function plate(F, mat, pts, d, t, o = {}) { const s = shape(pts); if (o.hole) s.
 // outline in plan (u, d) raised between two heights
 function planSlab(F, mat, pts, z0, z1, o = {}) { const g = new THREE.ExtrudeGeometry(shape(pts.map(([u, d]) => [u, d])), { depth: z1 - z0, bevelEnabled: true, bevelSize: 0.12, bevelThickness: 0.12, bevelSegments: 2 }); g.rotateX(-Math.PI / 2); g.translate(0, z0, 0); F.geom(mat, toCreasedNormals(g, 0.7), { uvs: M, ...o }); }
 
-function kitchenBase(fronts) {
+// fronts: [width, 'x' | 'blind' | 'cylinder', hinge side]. Cylinder bay: no floor or shelf, the plinth piece rides on its shutter
+function kitchenBase(fronts, o = {}) {
   return (F, it) => {
-    const W = it.w, D = it.d, H = it.h; F.box('kcream', 0, W, 0, 3.9, 1.6, D, { skip: 'BK' });
-    carcass(F, 0, W, 3.9, H, D, { shelves: [18] }); F.box('copper', 0, W, H - 1.2, H - 0.1, 0.05, 0.8, { r: 0.05 });
-    let u = 0; for (const [w, kind, side] of fronts) { if (kind === 'fill') F.box('kcream', u + 0.03, u + w - 0.03, 4, H - 1.3, 0, 0.75); else if (kind === 'blind') {} else shutter(F, u, u + w, 3.9, H - 1.3, side, { mat: 'kcream' }); u += w; }
+    const W = it.w, D = it.d, H = it.h, cyl = fronts[fronts.length - 1][1] === 'cylinder' ? fronts[fronts.length - 1][0] : 0, C = W - cyl, div = [];
+    F.box('kcream', 0, C, 0, 3.9, 1.6, D, { skip: 'BK' }); F.box('copper', 0, W, H - 1.2, H - 0.1, 0.05, 0.8, { r: 0.05 });
+    let u = 0; for (const [w, kind, side] of fronts) {
+      if (u && u < C && !o.clear) div.push(u);
+      if (kind !== 'blind') { const p = shutter(F, u, u + w, 3.9, H - 1.3, side, { mat: 'kcream' }); if (kind === 'cylinder') F.box('kcream', u + 0.05, u + w - 0.05, 0.3, 3.8, 1.6, 2.35, { part: p }); }
+      u += w;
+    }
+    carcass(F, 0, C, 3.9, H, D, { shelves: o.clear ? [] : [17.5], div });
+    if (cyl) { F.box('carcass', C, W, H - 2, H - 1.3, 0.8, D, { inner: true }); F.box('carcass', C, W, 0, H - 2, D - 0.4, D, { inner: true, skip: 'K' }); F.box('carcass', C - 0.02, C + 0.02, 0, 4, 1.7, D - 0.4, { inner: true, r: 0 }); }
+    if (o.clear) for (const [x, z] of [[10, 18], [17, 18], [13.5, 15.6]]) F.cyl(z > 16 ? 'steel' : 'upvc', x, z, D - 1.4, 0.8, 2, 'z', { inner: true }); // water points and waste
   };
 }
-const glassUnit = (F, u0, u1, z0, z1, D, side) => { carcass(F, u0, u1, z0, z1, D, { mat: 'black', inside: 'carcass', shelves: [z0 + 12.5], closed: false }); shutter(F, u0, u1, z0, z1, side, { glass: true }); };
-const shelfBox = (F, it) => { const z = it.elevation, W = it.w; carcass(F, 0, W, z, z + it.h, it.d, { mat: 'wood', d0: 0, closed: false, div: [6, W - 6] }); };
-const vanity = (split, frontLeft, wood = 'oak', band = 3) => (F, it) => { // stone top on an oak rail, shutters + open oak bay, on legs
+const glassUnit = (F, u0, u1, z0, z1, D, side) => { carcass(F, u0, u1, z0, z1, D, { mat: 'ivory', shelves: [z0 + 11.9], closed: false }); shutter(F, u0, u1, z0, z1, side, { glass: true }); };
+const shelfBox = (F, it) => { const z = it.elevation, W = it.w; carcass(F, 0, W, z, z + it.h, it.d, { mat: 'wood', d0: 0, closed: false }); };
+const vanity = (split, frontLeft, low, band = 3) => (F, it) => { // stone top on a wood rail, shutters + open wood bay, on legs; low = clear height under the shelves
   const W = it.w, D = it.d, H = it.h, z = 4, t = H - 1.6, [o0, o1] = split;
   legs(F, W, D, z, [3, W / 2, W - 3]); slab(F, 'granite', 0, W, t, H, -0.6, D);
-  const zt = t - band; F.box(wood, 0.3, W - 0.3, zt, t, 0, D, { grain: 'h' });
-  if (o1 > o0) carcass(F, o0, o1, z, zt, D, { mat: wood, d0: 0.2, closed: false, shelves: [z + 11] });
-  const [a, b] = frontLeft; carcass(F, a, b, z, zt, D, { shelves: [z + 11] }); const m = (a + b) / 2;
+  const zt = t - band; F.box('wood', 0.3, W - 0.3, zt, t, 0, D, { grain: 'h' });
+  if (o1 > o0) carcass(F, o0, o1, z, zt, D, { mat: 'wood', d0: 0.2, closed: false, shelves: [z + 0.7 + low] });
+  const [a, b] = frontLeft; carcass(F, a, b, z, zt, D, {}); for (const u of [a + 0.7, b - 6.7]) F.box('carcass', u, u + 6, z + 0.7 + low, z + 1.4 + low, D - 18.2, D - 0.4, { inner: true }); const m = (a + b) / 2;
   shutter(F, a, m, z, zt, 'L', {}); const p = shutter(F, m, b, z, zt, 'R', {});
   F.box('plateDark', m - 0.05, m + 1.2, zt - 8, zt - 0.3, -0.05, 0.05, { part: p, r: 0.02 });
 };
@@ -72,7 +89,7 @@ function steelSink(F, u0, u1, d0, d1, z, bowls) { F.box('steel', u0, u1, z - 0.0
 
 const plainMirror = (F, it, k) => { const W = it.w, z = it.elevation, H = it.h; F.box('steel', 0, W, z, z + H, -0.25, it.d, { skip: 'K' }); F.box('mirror', 0.4, W - 0.4, z + 0.4, z + H - 0.4, -0.3, -0.2, { r: 0, seg: 99, skip: 'KTBLR' }); k.mirrors.push({ F, u0: 0.4, u1: W - 0.4, z0: z + 0.4, z1: z + H - 0.4, d: -0.32, room: it.room, layer: it.layer }); };
 const dressMirror = (F, it, k) => { const W = it.w, z = it.elevation, H = it.h, R = [4, 4, 0.2, 0.2]; plate(F, 'creamMatt', rrect(0, W, z, z + H, R), 0, it.d, { hole: rrect(1.5, W - 1.5, z + 1.5, z + H - 1.5, [2.8, 2.8, 0.2, 0.2]) }); plate(F, 'mirror', rrect(1.5, W - 1.5, z + 1.5, z + H - 1.5, [2.8, 2.8, 0.2, 0.2]), 0.3, 0.1); k.mirrors.push({ F, outline: rrect(1.5, W - 1.5, z + 1.5, z + H - 1.5, [2.8, 2.8, 0.2, 0.2]), d: 0.28, room: it.room, layer: it.layer }); };
-const dresser = (F, it) => { const W = it.w, D = it.d, H = it.h; F.box('oak', 0, W, 0, 3.9, 0.6, D, { skip: 'B', grain: 'h' }); carcass(F, 0, W, 3.9, H - 0.7, D, { mat: 'oak', inside: 'linenBeige' }); F.box('oak', 0, W, H - 0.7, H, 0, D, { grain: 'h' }); for (const [a, b] of [[3.9, 16.4], [16.4, H - 0.8]]) drawer(F, 0, W, a, b, D, { mat: 'oak', grain: 'h', lip: true, inside: 'linenBeige' }); };
+const dresser = (F, it) => { const W = it.w, D = it.d, H = it.h, z = 16.4; F.box('wood', 0, W, 0, 3.9, 0.6, D, { skip: 'B', grain: 'h' }); carcass(F, 0, W, 3.9, H - 0.7, D, { mat: 'wood', inside: 'linenBeige' }); F.box('wood', 0, W, H - 0.7, H, 0, D, { grain: 'h' }); drawer(F, 0, W, 3.9, z, D, { mat: 'wood', lip: true, inside: 'linenBeige' }); drawer(F, 0, W, z, H - 0.8, D, { mat: 'wood', inside: 'linenBeige' }); }; // one slot serves both drawers
 function ac(F, it) { const W = it.w, z = it.elevation, H = it.h, D = it.d; const prof = [[0.3, z + 1.2], [0, z + 3.4], [0, z + H - 1.6], [0.7, z + H], [D, z + H], [D, z], [2.6, z]]; const g = new THREE.ExtrudeGeometry(shape(prof.map(([d, zz]) => [d, zz])), { depth: W, bevelEnabled: true, bevelSize: 0.25, bevelThickness: 0.25, bevelSegments: 3 }); g.rotateY(Math.PI / 2); F.geom('acWhite', g); F.box('plateDark', 1.5, W - 1.5, z + 0.5, z + 1.1, 0.9, 2.6, { r: 0 }); F.box('plateDark', 0.6, W - 0.6, z + 3.2, z + 3.28, -0.3, -0.2, { r: 0 }); }
 
 const TYPE = {
@@ -140,13 +157,13 @@ function sofa(F, it, k) {
 }
 const ITEM = {
   // ---------------- foyer
-  foy_bench(F, it) { const W = it.w, D = it.d, H = it.h; F.box('wood', 0, W, 0, 3.4, 0.5, D, { skip: 'BK', grain: 'h' }); carcass(F, 0, W, 3.4, H - 3, D, { shelves: [] }); row(F, 0, W, 3.4, H - 3, 2, { lip: H - 3.8 }); F.box('wood', 0, W, H - 3, H - 2.2, -0.2, D, { grain: 'h' }); F.soft('tan', 0.3, W - 0.3, H - 2.2, H, 0, D - 0.3, 0.9, { n: 6, puff: 0.35 }); },
+  foy_bench(F, it) { const W = it.w, D = it.d, H = it.h; F.box('wood', 0, W, 0, 3.9, 0.5, D, { skip: 'BK', grain: 'h' }); carcass(F, 0, W, 3.9, H - 3, D, {}); row(F, 0, W, 3.9, H - 3, 2, { lip: H - 3.8, lip2: 4.6 }); F.box('wood', 0, W, H - 3, H - 2.2, -0.2, D, { grain: 'h' }); F.soft('tan', 0.3, W - 0.3, H - 2.2, H, 0, D - 0.3, 0.9, { n: 6, puff: 0.35 }); },
   foy_shoerack(F, it) {
-    const W = it.w, D = it.d, H = it.h; F.box('wood', 0, W, 0, 3.4, 0.5, D, { skip: 'BK', grain: 'h' }); F.box('wood', 0, W, H - 1, H, -0.3, D, { grain: 'h' });
-    carcass(F, 0, W, 3.4, H - 1, D, { div: [W / 2], shelves: [11, 18.5, 28] }); for (const i of [0, 1]) { const u = i * W / 2; drawer(F, u, u + W / 2, H - 7.6, H - 1, D, { mat: 'wood', grain: 'h' }); const m = u + W / 4; shutter(F, u, m, 3.4, H - 7.6, 'L', { lip: H - 8.4 }); shutter(F, m, u + W / 2, 3.4, H - 7.6, 'R', { lip: H - 8.4 }); }
+    const W = it.w, D = it.d, H = it.h; F.box('wood', 0, W, 0, 3.9, 0.5, D, { skip: 'BK', grain: 'h' }); F.box('wood', 0, W, H - 1, H, -0.3, D, { grain: 'h' });
+    carcass(F, 0, W, 3.9, H - 1, D, { div: [W / 2], shelves: [10.2, 16.5, 22.8, 28.6] }); for (const i of [0, 1]) { const u = i * W / 2; drawer(F, u, u + W / 2, H - 7, H - 1, D, { mat: 'wood', grain: 'h' }); const m = u + W / 4; shutter(F, u, m, 3.9, H - 7, 'L', { lip: H - 7.8, lip2: 4.6 }); shutter(F, m, u + W / 2, 3.9, H - 7, 'R', { lip: H - 7.8, lip2: 4.6 }); }
   },
   foy_tallunit(F, it) { // N-facing tall unit; one tall shutter towards the foyer
-    const W = it.w, D = it.d, H = it.h; F.box('wood', 0, W, 0, 3.4, 0.4, D, { skip: 'BK', grain: 'h' }); carcass(F, 0, W, 3.4, H, D, { mat: 'cream', inside: 'carcass', shelves: [18, 32, 46, 60, 72] }); shutter(F, 0, W, 3.4, H, 'L', {});
+    const W = it.w, D = it.d, H = it.h; F.box('wood', 0, W, 0, 3.9, 0.4, D, { skip: 'BK', grain: 'h' }); carcass(F, 0, W, 3.9, H, D, { mat: 'cream', inside: 'carcass', shelves: [36.6, 58.8] }); shutter(F, 0, W, 3.9, H, 'L', {});
   },
   foy_mirror(F, it, k) { const u = it.w / 2, z = it.elevation + it.h / 2, R = it.w / 2; const g = new THREE.TorusGeometry(9.6, 1.7, 10, 48); F.geom('terracotta', g, { at: [u, z, -0.3] }); for (const [r, t] of [[8, 0.35], [11.4, 0.3]]) F.geom('gold', new THREE.TorusGeometry(r, t, 6, 48), { at: [u, z, -0.8] }); for (let i = 0; i < 72; i++) { const a = i / 72 * Math.PI * 2, l = i % 2 ? R : R - 1.6, S = F.sub(u, z, -0.2, 0, 0, a); S.box('gold', 11, l, -0.12, 0.12, -0.15, 0.15, { r: 0, seg: 30 }); } const c = Array.from({ length: 40 }, (_, i) => [u + 8 * Math.cos(i / 40 * 6.28319), z + 8 * Math.sin(i / 40 * 6.28319)]); plate(F, 'mirror', c, 0, 0.1); k.mirrors.push({ F, outline: c, d: -0.02, room: it.room, layer: it.layer }); },
   foy_texturepaint(F, it) { const Z = DROP_Z, z0 = 21, W = it.w, pts = [[0, z0]]; const w = (t) => 17 + 11 * Math.sin(t * 6.6 + 4.9) * (0.6 + 0.6 * t) - 4 * (1 - t); for (let i = 0; i <= 40; i++) { const t = i / 40; pts.push([Math.max(4, Math.min(W, w(t))), z0 + t * (Z - z0)]); } pts.push([0, Z]); organic(F, 'terracotta', pts); },
@@ -188,7 +205,7 @@ const ITEM = {
     F.box('carcass', 0.8, W - 0.8, H - 3.2, H - 0.8, 0.2, 2.4); const p = F.roll(0.9, W - 0.9, 36.8, H - 3.1, { d: 0.5, label: 'blind' }); F.box('blind', 1, W - 1, 36.8, H - 3.1, 0.6, 0.75, { part: p, uvfit: true, r: 0 });
     for (const u of [8, W - 8]) { F.cyl('lamp', u, H - 0.85, 8, 1, 0.1, 'y'); k.lights.push({ kind: 'down', layer: 'builtin', p: F.p(u, H - 1.2, 8), area: 0.003, n: new THREE.Vector3(0, -1, 0), col: [1, 0.82, 0.6], pow: 60 }); }
     { // two-shutter cabinet that the stool slides over
-      const C = F.sub(0, 0, 2.6), a = (W - 24) / 2, b = W - a, d = D - 3.2; C.box('wood', a, b, 0, 3.9, 0.3, d, { grain: 'h' }); carcass(C, a, b, 3.9, 21, d, { shelves: [12.5] }); shutter(C, a, W / 2, 3.9, 21, 'L', { lip: 20.2 }); shutter(C, W / 2, b, 3.9, 21, 'R', { lip: 20.2 }); }
+      const C = F.sub(0, 0, 2.6), a = (W - 24) / 2, b = W - a, d = D - 3.2; C.box('wood', a, b, 0, 3.9, 0.3, d, { grain: 'h' }); carcass(C, a, b, 3.9, 21, d, { shelves: [12.5], div: [W / 2] }); shutter(C, a, W / 2, 3.9, 21, 'L', { lip: 20.2 }); shutter(C, W / 2, b, 3.9, 21, 'R', { lip: 20.2 }); }
   },
   liv_stool_outer: (F, it) => stool(F, it),
   din_breakfast_top(F, it, k) { // notched round the stub wall, rounded free end; plan coordinates
@@ -199,48 +216,52 @@ const ITEM = {
   din_vase(F, it, k) { const W = world(k), x = 317, y = 340; W.lathe('frosted', [[0, 0], [1.6, 0], [2, 3], [1.3, 6.4], [1.5, 7.2]], x, 33.5, -y); spiky(k, x, y, 38, 10, null, 'leafDark', 16); },
   // ---------------- kitchen
   kit_counter_hob: (F, it) => slab(F, 'granite', 0, it.w, 32, 33.4, -0.2, it.d), kit_counter_sink: (F, it) => slab(F, 'granite', 0, it.w, 32, 33.4, 0, it.d), kit_counter_fridgewall: (F, it) => slab(F, 'granite', 0, it.w, 32, 33.4, 0, it.d),
-  kit_base_left: kitchenBase([[22, 'blind'], [12.8, 'x', 'R'], [18, 'x', 'L']]), kit_base_right: kitchenBase([[19.8, 'x', 'R']]), kit_sink_base: kitchenBase([[20.3, 'x', 'L'], [20.3, 'x', 'R']]),
+  kit_base_left: kitchenBase([[22, 'blind'], [12.8, 'x', 'R'], [18, 'cylinder', 'L']]), kit_base_right: kitchenBase([[19.8, 'x', 'R']]), kit_sink_base: kitchenBase([[20.3, 'x', 'L'], [20.3, 'x', 'R']], { clear: true }),
   kit_base_fridgewall(F, it, k) { kitchenBase([[11.65, 'x', 'L'], [11.65, 'x', 'R']])(F, it); F.box('kcream', 23.35, 25, 3.9, 31.9, 0, 0.75); F.box('kcream', 23.3, 26.4, 0, 3.9, 1.6, 3); wbox(k, 'kcream', 406.9, 409, 322.5, 326.1, 3.9, 31.9); wbox(k, 'kcream', 408.6, 410, 322.4, 327, 0, 3.9); },
   kit_drawers_hob(F, it) { const W = it.w, D = it.d, H = it.h; F.box('kcream', 0, W, 0, 3.9, 1.6, D, { skip: 'BK' }); carcass(F, 0, W, 3.9, H, D, {}); let z = 3.9; for (const h of [16.1, 6, 6]) { drawer(F, 0, W, z, z + h, D, { mat: 'kcream', profile: true }); z += h; } },
   kit_sink(F, it) { const W = it.w; steelSink(F, 0, W, 0, it.d, 33.4, [[W - 11, W - 1.5], [W - 21.5, W - 12]]); for (let u = 1; u < W - 23.5; u += 1.3) F.box('steel', u, u + 0.35, 33.5, 33.6, 2.4, it.d - 3, { r: 0 }); gooseneck(F, W - 11.5, 33.5, it.d + 1.2); },
   kit_hob(F, it) { const W = it.w, D = it.d, z = 33.4; F.box('blackGlass', -4.75, W + 4.75, z, z + 0.3, 0, D, { r: 0.08 }); for (const [u, d, r] of [[1.5, 5.5, 1.9], [1.5, 13.5, 1.4], [W - 1.5, 5.5, 1.4], [W - 1.5, 13.5, 1.9]]) { F.cyl('darkSteel', u, z + 0.6, d, r, 0.6, 'y', { seg: 20 }); F.cyl('black', u, z + 1, d, r * 0.72, 0.4, 'y', { seg: 20 }); for (let i = 0; i < 4; i++) { const S = F.sub(u, z + 1.4, d, i * Math.PI / 2 + 0.4); S.box('black', 0.9, 3.4, -0.15, 0.15, -0.18, 0.18, { r: 0.04 }); } } for (let i = 0; i < 5; i++) F.cyl('steel', W / 2 - 5 + i * 2.5, z + 0.7, 1.3, 0.6, 0.8, 'y'); },
   kit_chimney(F, it) { const W = it.w, u = W / 2, D = it.d; F.box('steel', u - 6, u + 6, 80, 85, D - 10, D, { skip: 'KT' }); const S = F.sub(u, 72, D - 8.5, 0, -0.42); S.box('blackGlass', -15.5, 15.5, -10, 11, -1.2, 0.2, { r: 0.1 }); S.box('darkSteel', -15, 15, -9.4, 9, 0.2, 5, { r: 0.1 }); F.box('darkSteel', u - 15, u + 15, 62.4, 65, 3.5, D - 0.2, {}); },
-  kit_overhead_left(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h, g = W - 14.9; carcass(F, 0, g, z, t, D, { shelves: [z + 12.5] }); F.box('ivory', 0.02, 12.6, z, t, 0.05, 0.75); shutter(F, 12.7, 22.7, z, t, 'L', { mat: 'ivory', ext: 1 }); shutter(F, 22.7, g, z, t, 'R', { mat: 'ivory', ext: 1 }); glassUnit(F, g, W, z, t, D, 'L'); },
-  kit_overhead_right(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h; glassUnit(F, 0, 15, z, t, D, 'R'); carcass(F, 15, W, z, t, D, {}); F.box('acWhite', 21, 36.5, z + 2.5, z + 20.5, 3, D - 0.6, { r: 0.6, inner: true }); F.box('blackGlass', 21.4, 36.1, z + 12, z + 20, 2.9, 3.1, { r: 0, inner: true }); row(F, 15, W, z, t, 2, { mat: 'ivory', ext: 1 }); },
-  kit_overhead_fridgewall(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h; carcass(F, 0, W, z, t, D, { shelves: [z + 12.5], div: [19.9] }); bays(F, [[19.9, 1, 'L'], [W - 19.9, 1, 'R']], 0, z, t, { mat: 'ivory', ext: 1 }); },
+  kit_overhead_left(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h, g = W - 14.9; carcass(F, 0, g, z, t, D, { shelves: [z + 11.7], div: [22.7] }); F.box('ivory', 0.02, 12.6, z, t, 0.05, 0.75); shutter(F, 12.7, 22.7, z, t, 'L', { mat: 'ivory', ext: 1 }); shutter(F, 22.7, g, z, t, 'R', { mat: 'ivory', ext: 1 }); glassUnit(F, g, W, z, t, D, 'L'); },
+  kit_overhead_right(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h; glassUnit(F, 0, 15, z, t, D, 'R'); carcass(F, 15, W, z, t, D, {}); F.box('black', 16.2, 30, z + 2.2, z + 21.2, 2.4, D - 0.6, { r: 0.6, inner: true }); F.box('blackGlass', 17, 29.2, z + 12.6, z + 20.6, 2.3, 2.5, { r: 0, inner: true }); F.box('darkSteel', 22.4, 23.8, z + 7.5, z + 14, 1.6, 2.4, { inner: true }); F.box('blackGlass', 19, 27.2, z + 4, z + 12, 2.3, 2.5, { r: 0, inner: true }); row(F, 15, W, z, t, 2, { mat: 'ivory', ext: 1 }); },
+  kit_overhead_fridgewall(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h; carcass(F, 0, W, z, t, D, { shelves: [z + 11.7], div: [19.9] }); bays(F, [[19.9, 1, 'L'], [W - 19.9, 1, 'R']], 0, z, t, { mat: 'ivory', ext: 1 }); },
   kit_shelfbox_left: shelfBox, kit_shelfbox_right: shelfBox, kit_dado_hob() {}, kit_dado_sink() {},
   kit_loft_hob: loft([[2, 2], [2, 2], [2, 2], [1, 1, 'R']], { mat: 'ivory' }), kit_loft_fridgewall: loft([[1, 2], [1, 2], [1, 2]], { mat: 'ivory' }),
-  kit_tallunit(F, it) { const W = it.w, D = it.d, H = it.h; F.box('kcream', 0, W, 0, 3.9, 1.2, D, { skip: 'BK' }); carcass(F, 0, W, 3.9, 32, D, { shelves: [17.9] }); row(F, 0, W, 3.9, 31.1, 2, { mat: 'kcream' }); F.box('copper', 0, W, 31.2, 32, 0.1, 0.8); carcass(F, 0, W, 32, 48.3, D, { closed: false, d0: 0 }); F.box('copper', 0, W, 48.3, 49.1, 0.1, 0.8); carcass(F, 0, W, 48.3, H, D, { shelves: [67] }); row(F, 0, W, 49.2, H, 2, { mat: 'kcream' }); },
+  kit_tallunit(F, it) { const W = it.w, D = it.d, H = it.h; F.box('kcream', 0, W, 0, 3.9, 1.2, D, { skip: 'BK' }); carcass(F, 0, W, 3.9, 32, D, { shelves: [17.9] }); row(F, 0, W, 3.9, 31.1, 2, { mat: 'kcream' }); F.box('copper', 0, W, 31.2, 32, 0.1, 0.8); carcass(F, 0, W, 32, 48.3, D, { closed: false, d0: 0, mat: 'kcream' }); F.box('copper', 0, W, 48.3, 49.1, 0.1, 0.8); carcass(F, 0, W, 48.3, H, D, { shelves: [66.5] }); row(F, 0, W, 49.2, H, 2, { mat: 'kcream' }); },
   kit_microwave(F, it) { const W = it.w, z = 33.3, H = 11.8; F.box('black', 0, W, z, z + H, 0.3, it.d, { r: 0.2 }); F.box('blackGlass', 0.8, W * 0.7, z + 1, z + H - 1, 0.1, 0.4, { r: 0.05 }); F.box('darkSteel', W * 0.74, W - 0.7, z + 1, z + H - 1, 0.15, 0.4, {}); F.cyl('steel', W * 0.86, z + 3, 0, 1, 0.5, 'z'); F.box('steel', W * 0.7 - 0.5, W * 0.7, z + 2, z + H - 2, -0.7, 0, { r: 0.15 }); },
   kit_fridge(F, it) { const W = it.w, D = it.d, H = it.h; F.box('darkSteel', 0, W, 1.5, H, 2.6, D, { r: 0.4 }); for (const [a, b] of [[2, 44.6], [45.2, H]]) { const p = F.hinge(0, W, a, b, 'L', { label: 'fridge', th: 2.5 }); F.box('darkSteel', 0, W, a, b, 0, 2.5, { part: p, r: 0.35, innerF: 'K' }); } F.box('black', 1, W - 1, 44.6, 45.2, 0.6, 2.6, { r: 0 }); F.box('black', 0.5, W - 0.5, 0, 2, 1.4, D - 1, {}); F.box('steel', W / 2 - 2.4, W / 2 + 2.4, 46.4, 47.2, -0.04, 0.1, { r: 0 }); },
   // ---------------- utility
   utl_sinkbase(F, it) { const W = it.w; legs(F, W, it.d, 4); carcass(F, 0, W, 4, it.h, it.d, {}); row(F, 0, W, 4, it.h, 2, { mat: 'ivory', knob: it.h - 2.5 }); },
   utl_counter(F, it) { slab(F, 'granite', 0, it.w, 32, 33.2, 0, it.d); F.box('granite', it.w - 0.8, it.w, 33.2, 36.4, 0, it.d); }, utl_sink(F, it) { steelSink(F, 0, it.w, 0, it.d, 33.2, [[1, it.w - 1]]); gooseneck(F, it.w / 2, 33.3, it.d + 1.5); },
-  utl_wm_platform(F, it) { // wood box round the machine with a lid that lifts for top loading
-    const W = it.w, D = it.d, z = it.elevation, t = z + it.h; F.box('wood', 0, W, z, t - 0.8, 0, 0.75, { grain: 'h' }); F.box('wood', W - 0.75, W, z, t - 0.8, 0.75, D); F.box('wood', 0, 0.75, z, t - 0.8, 0.75, D);
+  utl_wm_platform(F, it) { // wood top over the machine that lifts for loading, with a drop panel at each side
+    const W = it.w, D = it.d, z = it.elevation, t = z + it.h; F.box('wood', W - 0.75, W, z, t - 0.8, 0, D); F.box('wood', 0, 0.75, z, t - 0.8, 0, D);
     const part = F._part({ type: 'hinge', pivot: F.p(0, t, D - 0.4), axis: F.p(1, 0, 0).sub(F.p(0, 0, 0)).normalize(), amount: -1.5, open0: 0, label: 'lid' }, 0, W, t - 0.8, t, 0, D - 0.4); F.box('wood', 0.03, W - 0.03, t - 0.4, t, 0, D - 0.4, { part, grain: 'h' }); F.box('carcass', 0.05, W - 0.05, t - 0.78, t - 0.42, 0.05, D - 0.45, { part, innerF: 'B' });
   },
   utl_wm(F, it) { const W = it.w, D = it.d, H = it.h + 4; F.soft('darkSteel', 0, W, 1.2, H, 0, D, 2, { n: 6 }); F.box('blackGlass', 2, W - 2, H - 0.1, H + 0.5, 2.5, D - 5.5, { r: 0.2 }); F.box('black', 2, W - 2, H - 0.2, H + 1.4, D - 5, D - 1, { r: 0.4 }); F.box('black', 1, W - 1, 0, 1.4, 1, D - 1); },
-  utl_wallcab_end(F, it) { const z = it.elevation; carcass(F, 0, it.w, z, z + it.h, it.d, { shelves: [z + 11] }); row(F, 0, it.w, z, z + it.h, 2, { mat: 'ivory', ext: 1 }); },
+  utl_wallcab_end(F, it) { const z = it.elevation; carcass(F, 0, it.w, z, z + it.h, it.d, { div: [22.45], shelves: [[z + 11, 0.7, 22.1], [z + 6.7, 22.8, it.w - 0.7]] }); row(F, 0, it.w, z, z + it.h, 2, { mat: 'ivory', ext: 1 }); },
   utl_gasmeter(F, it) { const z = it.elevation, W = it.w, D = it.d; F.box('meter', 0.4, W - 0.4, z + 0.2, z + it.h - 1, 1, D - 1, { r: 0.6 }); F.box('blackGlass', 2, W - 2, z + 4.4, z + 6, 0.9, 1.1, { r: 0 }); F.box('gasYellow', 1.6, W - 1.6, z + 1.4, z + 3.4, 0.92, 1.1, { r: 0 }); for (const u of [2.4, W - 2.4]) F.cyl('gasYellow', u, z + it.h, D / 2, 0.4, 2.6, 'y'); F.tube('gasYellow', [[2.4, z + it.h + 1, D / 2], [2.4, 88, D / 2], [2.4, 90, D - 0.5]], 0.35, { n: 20 }); },
   // ---------------- bathrooms
-  cb_vanity(F, it) { vanity([0, 0], [0.3, it.w - 0.3], 'wood')(F, it); basin(F, it.w / 2, it.d, it.h); },
-  gb_vanity(F, it) { vanity([0.3, 26.6], [26.6, 65.7])(F, it); basin(F, 36, it.d, it.h); }, // u: south -> north
-  mb_vanity(F, it) { vanity([40.4, 63.7], [0.3, 40.4], 'oak', 3.5)(F, it); basin(F, 24, it.d, it.h); },
+  cb_vanity(F, it) { vanity([0, 0], [0.3, it.w - 0.3], 11)(F, it); basin(F, it.w / 2, it.d, it.h); },
+  gb_vanity(F, it) { vanity([0.3, 27.6], [27.6, it.w - 0.3], 13)(F, it); basin(F, 36, it.d, it.h); }, // u: south -> north
+  mb_vanity(F, it) { vanity([39.6, 63.7], [0.3, 39.6], 11.1, 3.5)(F, it); basin(F, 24, it.d, it.h); },
   cb_mirror: plainMirror, gb_mirror: plainMirror, mb_mirror: plainMirror,
   cb_shower: (F, it, k) => showerSet(12)(k.frame(299, 372, 'S'), { w: 24, d: 16.7 }), gb_shower: (F, it, k) => showerSet(16)(k.frame(351, 131, 'N'), { w: 32, d: 16 }), mb_shower: (F, it, k) => showerSet(20)(k.frame(283, 442.7, 'S'), { w: 40, d: 16 }),
   // ---------------- bedrooms
-  gbd_wardrobe: wardrobe([[39, 2], [39, 2], [19, 1, 'R'], [38.6, 2], [19.7, 1, 'R']], { side: 'L' }), gbd_loft: loft([[39, 2], [39, 2], [19, 1, 'R'], [38.6, 2], [19.7, 1, 'R']]),
-  gbd_return: wardrobe([[22, 1, 'L'], [19.7, 1, 'R']]), gbd_return_loft: loft([[1, 2]]), gbd_dresser: dresser, gbd_mirror: dressMirror,
-  mas_wardrobe: wardrobe([[19.5, 1, 'L'], [39.1, 2], [18.8, 1, 'R']], { side: 'R' }), mas_loft: loft([[19.5, 1, 'L'], [39.1, 2], [18.8, 1, 'R']]),
-  mas_return: wardrobe([[20.4, 1, 'L'], [19.2, 1, 'R']]), mas_return_loft: loft([[1, 2]]), mas_dresser: dresser, mas_mirror: dressMirror,
-  kid_wardrobe: wardrobe([[1, 2], [1, 2]], { band: 32.2, bar: [37, 49], lock: false }), kid_loft: loft([[1, 2], [1, 2], [1, 2], [1, 2]]),
-  kid_nook_table(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h; const R = 4, p = [[W, 0], [W, D], [0, D], [0, R]]; for (let i = 1; i <= 8; i++) { const a = i / 8 * Math.PI / 2; p.push([R - R * Math.cos(a), R - R * Math.sin(a)]); } planSlab(F, 'oak', p, t - 1, t); carcass(F, R, W, z, t - 1, D, { mat: 'oak', inside: 'linenBeige' }); planSlab(F, 'oak', [[R, 0.4], [R, D], [0.2, D], ...p.slice(3).map(([a, b]) => [a + 0.2, b + 0.2])], z, t - 1.1); drawer(F, R, R + (W - R) / 2, z, t - 1.05, D * 0.8, { mat: 'oak', grain: 'h', inside: 'linenBeige' }); drawer(F, R + (W - R) / 2, W, z, t - 1.05, D * 0.8, { mat: 'oak', grain: 'h', inside: 'linenBeige' }); },
+  // clear heights from guest_bedroom_9/10, master_bedroom_9/10 and kids_bedroom_5, top to bottom
+  gbd_wardrobe: wardrobe([[39, 2, '', [12, { h: 38, rod: 1 }, 14.6, { drawer: 36.3 }]], [39, 2, '', [12, { h: 38, rod: 1 }, 14.6, { drawer: 36.3 }]], [19, 1, 'R', [12, { h: 51, rod: 1 }, 14.3]], [38.6, 2, '', [12, { h: 46.4, split: [[15, 15, 15], [15, 15, 15]] }, 18.9]], [19.7, 1, 'L', FIVE, true]], { side: 'L', corner: 'R' }),
+  gbd_return: wardrobe([[22, 1, 'R', FIVE, false, true], [19.7, 1, 'R', FIVE]], { open: 'L', fill: 2.8 }),
+  gbd_loft: loft([[39, 2], [39, 2], [19, 1, 'R'], [38.6, 2], [19.7, 1, 'R']], { corner: 'R', ext: 21.35 }), gbd_return_loft: loft([[1, 2]], { open: 'L', fill: 3.5 }), gbd_dresser: dresser, gbd_mirror: dressMirror,
+  mas_wardrobe: wardrobe([[19.5, 1, 'R', FIVE, true], [39.1, 2, '', [12, { h: 38, rod: 1 }, 15.6, { drawer: 35.9 }]], [18.8, 1, 'R', [12, { h: 38, rod: 1 }, { h: 6.2, drawer: 15.4, lock: 1 }, 9.9, 9.9]]], { side: 'R', corner: 'L' }),
+  mas_return: wardrobe([[20.4, 1, 'L', [12, { h: 51, rod: 1 }, 14.3]], [19.2, 1, 'L', FIVE, false, true]], { open: 'R', fill: 2.1 }),
+  mas_loft: loft([[19.5, 1, 'L'], [39.1, 2], [18.8, 1, 'R']], { corner: 'L', ext: 21.35 }), mas_return_loft: loft([[1, 2]], { open: 'R', fill: 2.8 }), mas_dresser: dresser, mas_mirror: dressMirror,
+  kid_wardrobe: wardrobe([[1, 2, '', KID], [1, 2, '', KID]], { band: 32.2, bar: [37, 49], lock: false }), kid_loft: loft([[1, 2], [1, 2], [1, 2], [1, 2]]),
+  kid_nook_table(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h; const R = 4, p = [[W, 0], [W, D], [0, D], [0, R]]; for (let i = 1; i <= 8; i++) { const a = i / 8 * Math.PI / 2; p.push([R - R * Math.cos(a), R - R * Math.sin(a)]); } planSlab(F, 'wood', p, t - 1, t); carcass(F, R, W, z, t - 1, D, { mat: 'wood', inside: 'linenBeige' }); planSlab(F, 'wood', [[R, 0.4], [R, D], [0.2, D], ...p.slice(3).map(([a, b]) => [a + 0.2, b + 0.2])], z, t - 1.1); drawer(F, R, R + (W - R) / 2, z, t - 1.05, D * 0.8, { mat: 'wood', grain: 'h', inside: 'linenBeige' }); drawer(F, R + (W - R) / 2, W, z, t - 1.05, D * 0.8, { mat: 'wood', grain: 'h', inside: 'linenBeige' }); },
   kid_nook_backlight(F, it, k) { const W = it.w; F.panel('wallWhite', 0, W, it.elevation, it.elevation + it.h, 0); F.box('led', 0.5, W - 0.5, it.elevation + it.h - 0.5, it.elevation + it.h - 0.1, -2.4, -1.6, { r: 0 }); k.lights.push({ kind: 'cove', layer: 'builtin', p: F.p(W / 2, it.elevation + it.h - 0.8, -2), area: 0.02, n: new THREE.Vector3(0, -1, 0), col: [1, 0.78, 0.42], pow: 95 }); },
-  kid_overhead(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h, a = 9.8; carcass(F, 0, a, z, t, D, { mat: 'cream', inside: 'linenBeige', shelves: [z + 14] }); shutter(F, 0, a, z, t, 'L', { ext: 1 }); carcass(F, a, W, z, z + 10.4, D, { mat: 'oak', d0: 0, closed: false }); carcass(F, a, W, z + 10.4, t, D, { mat: 'cream', inside: 'linenBeige' }); row(F, a, W, z + 10.6, t, 2, { ext: 1 }); },
+  kid_overhead(F, it) { const W = it.w, D = it.d, z = it.elevation, t = z + it.h, a = 9.8, round = (u0, u1, b, side) => { const part = F.hinge(u0, u1, b, t, side, { label: 'shutter' }); plate(F, 'cream', rrect(u0 + 0.06, u1 - 0.06, b - 0.2, t - 0.05, [0.05, 0.05, 1.4, 1.4]), 0, 0.75, { part }); }; carcass(F, 0, a, z, t, D, { mat: 'cream', inside: 'linenBeige', shelves: [z + 14] }); round(0, a, z, 'L'); carcass(F, a, W, z, z + 10.4, D, { mat: 'wood', d0: 0, closed: false }); carcass(F, a, W, z + 10.4, t, D, { mat: 'cream', inside: 'linenBeige' }); round(a, (a + W) / 2, z + 10.6, 'L'); round((a + W) / 2, W, z + 10.6, 'R'); },
   kid_laptop(F, it) { const z = 32.85; F.box('darkSteel', 0, 14, z, z + 0.6, 0, 9.6, { r: 0.1 }); F.box('black', 0.8, 13.2, z + 0.58, z + 0.63, 3.6, 8.6, { r: 0 }); const S = F.sub(7, z + 0.6, 9.4, 0, -0.28); S.box('black', -7, 7, 0, 9, -0.05, 0.3, { r: 0.08 }); S.box('laptopScreen', -6.7, 6.7, 0.4, 8.7, -0.08, 0, { r: 0, uvfit: true, skip: 'KLRTB' }); },
-  mas_bed(F, it) { const W = it.w, D = it.d; F.box('wood', 0, W, 3, 11, 0, D - 3, { grain: 'h' }); F.box('black', 4, W - 4, 0, 3, 4, D - 6); F.soft('linen', 1, W - 1, 11, 21, 0.8, D - 3.2, 2.6, { n: 14, puff: 0.6 }); F.soft('greyFabric', 0, W, 6, 46, D - 3.4, D - 0.1, 1.5, { n: 8 }); F.soft('greyFabric', 0.2, W - 0.2, 13, 22.4, 0.1, 24, 2.2, { n: 10 }); F.soft('linen', 0.5, W - 0.5, 14, 22, 23, 52, 2.4, { n: 12, puff: 0.5 }); for (const u of [4, W / 2 + 2]) { F.sub(u + W / 4 - 3, 25.6, D - 14, 0, -1.05).soft('linen', -14, 14, -9, 9, -3, 3, 2.6, { puffz: 1.6, n: 10 }); } F.sub(W / 2, 27, D - 22, 0, -0.95).soft('cushion', -10, 10, -6, 6, -2, 2, 1.6, { puffz: 1.6 }); },
+  mas_bed: (F, it) => bed(F, it, 'wood'), gbd_bed: (F, it) => bed(F, it, 'wood'), kid_bed: (F, it) => bed(F, it, 'wood'),
 };
+function bed(F, it, wood) { const W = it.w, D = it.d; F.box(wood, 0, W, 3, 11, 0, D - 3, { grain: 'h' }); F.box('black', 4, W - 4, 0, 3, 4, D - 6); F.soft('linen', 1, W - 1, 11, 21, 0.8, D - 3.2, 2.6, { n: 14, puff: 0.6 }); F.soft('greyFabric', 0, W, 6, 46, D - 3.4, D - 0.1, 1.5, { n: 8 }); F.soft('greyFabric', 0.2, W - 0.2, 13, 22.4, 0.1, 24, 2.2, { n: 10 }); F.soft('linen', 0.5, W - 0.5, 14, 22, 23, 52, 2.4, { n: 12, puff: 0.5 }); for (const u of [4, W / 2 + 2]) { F.sub(u + W / 4 - 3, 25.6, D - 14, 0, -1.05).soft('linen', -14, 14, -9, 9, -3, 3, 2.6, { puffz: 1.6, n: 10 }); } F.sub(W / 2, 27, D - 22, 0, -0.95).soft('cushion', -10, 10, -6, 6, -2, 2, 1.6, { puffz: 1.6 }); }
 function coffee(F, it) { const r = it.w / 2, u = r, d = it.d / 2, H = it.h; const g = new THREE.CylinderGeometry(r, r, 0.9, 48, 1); F.geom('marble', g, { at: [u, H - 0.45, d], uvs: 0.8 }); F.geom('wood', new THREE.TorusGeometry(r * 0.86, 0.35, 6, 36).rotateX(Math.PI / 2), { at: [u, H - 1.1, d] }); for (let i = 0; i < 3; i++) { const a = i * 2.094 + 0.5, x = r * 0.72; F.tube('wood', [[u + x * Math.cos(a), H - 1, d + x * Math.sin(a)], [u + x * 0.92 * Math.cos(a), 0.6, d + x * 0.92 * Math.sin(a)]], 0.55, { n: 4 }); F.tube('wood', [[u + x * 0.92 * Math.cos(a), 0.7, d + x * 0.92 * Math.sin(a)], [u, 0.7, d]], 0.45, { n: 4 }); } }
 function stool(F, it) { const W = it.w, D = it.d, H = it.h, part = F.slide(0, W, 0, H, 20, { label: 'stool', th: D }); F.box('wood', 0, W, H - 2.8, H, 0, D, { part, grain: 'h' }); F.box('wood', 0, 2.2, 0, H - 2.8, 0, D, { part }); F.box('wood', W - 2.2, W, 0, H - 2.8, 0, D, { part }); }
 // painted outline on a wall, lightmapped
