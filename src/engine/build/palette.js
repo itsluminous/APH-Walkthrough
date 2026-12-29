@@ -70,6 +70,7 @@ export const PALETTE = {
   blind:       { color: 0xffffff, albedo: 0xe9dcc2, rough: 0.8, tex: 'blind' },
   painting:    { color: 0xffffff, albedo: 0x8c7862, rough: 0.7, tex: 'painting' },
   laptopScreen:{ color: 0xffffff, albedo: 0x555b77, rough: 0.2, tex: 'laptop' },
+  food:        { color: 0xffffff, albedo: 0xb09a6a, rough: 0.38, tex: 'food' },  // everything in the fridge, see food.js
   lamp:        { color: 0xffffff, rough: 0.5, lamp: true },
   led:         { color: 0xffe2a8, rough: 0.6, lamp: true },
 };

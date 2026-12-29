@@ -5,6 +5,7 @@ import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { M } from '../coords.js';
 import { clamps, shutter, row, bays, drawer, carcass, cells, lip, bar } from './joinery.js';
 import { world, wbox, DROP_Z } from './shell.js';
+import { fridge } from './fridge.js';
 import { palm, tree, trailing, pampas, vaseFlowers, pot, spiky } from './plants.js';
 
 import { layerOf } from '../../data/layers.js';
@@ -280,7 +281,7 @@ const ITEM = {
   kit_loft_hob: loft([[2, 2], [2, 2], [2, 2], [1, 1, 'R']], { mat: 'ivory' }), kit_loft_fridgewall: loft([[1, 2], [1, 2], [1, 2]], { mat: 'ivory' }),
   kit_tallunit(F, it) { const W = it.w, D = it.d, H = it.h; F.box('kcream', 0, W, 0, 3.9, 1.2, D, { skip: 'BK' }); carcass(F, 0, W, 3.9, 32, D, { shelves: [17.9] }); row(F, 0, W, 3.9, 31.1, 2, { mat: 'kcream' }); F.box('copper', 0, W, 31.2, 32, 0.1, 0.8); carcass(F, 0, W, 32, 48.3, D, { closed: false, d0: 0, mat: 'kcream' }); F.box('copper', 0, W, 48.3, 49.1, 0.1, 0.8); carcass(F, 0, W, 48.3, H, D, { shelves: [66.5] }); row(F, 0, W, 49.2, H, 2, { mat: 'kcream' }); },
   kit_microwave(F, it) { const W = it.w, z = 33.3, H = 11.8; F.box('black', 0, W, z, z + H, 0.3, it.d, { r: 0.2 }); F.box('blackGlass', 0.8, W * 0.7, z + 1, z + H - 1, 0.1, 0.4, { r: 0.05 }); F.box('darkSteel', W * 0.74, W - 0.7, z + 1, z + H - 1, 0.15, 0.4, {}); F.cyl('steel', W * 0.86, z + 3, 0, 1, 0.5, 'z'); F.box('steel', W * 0.7 - 0.5, W * 0.7, z + 2, z + H - 2, -0.7, 0, { r: 0.15 }); },
-  kit_fridge(F, it) { const W = it.w, D = it.d, H = it.h; F.box('darkSteel', 0, W, 1.5, H, 2.6, D, { r: 0.4 }); for (const [a, b] of [[2, 44.6], [45.2, H]]) { const p = F.hinge(0, W, a, b, 'L', { label: 'fridge', th: 2.5 }); F.box('darkSteel', 0, W, a, b, 0, 2.5, { part: p, r: 0.35, innerF: 'K' }); } F.box('black', 1, W - 1, 44.6, 45.2, 0.6, 2.6, { r: 0 }); F.box('black', 0.5, W - 0.5, 0, 2, 1.4, D - 1, {}); F.box('steel', W / 2 - 2.4, W / 2 + 2.4, 46.4, 47.2, -0.04, 0.1, { r: 0 }); },
+  kit_fridge: fridge,
   // ---------------- utility
   utl_sinkbase(F, it) { const W = it.w; legs(F, W, it.d, 4); carcass(F, 0, W, 4, it.h, it.d, { noT: true }); row(F, 0, W, 4, it.h, 2, { mat: 'ivory', knob: it.h - 2.5 }); },
   utl_counter(F, it, k) { sinkCounter(F, it, k, 'utl_sink', 32, 33.2, 0, 0.7, false); F.box('granite', it.w - 0.8, it.w, 33.2, 36.4, 0, it.d); }, utl_sink(F, it) { steelSink(F, it.w, it.d, 33.2, [[1.3, it.w - 1.3, 1.2, it.d - 1.4]], 7); gooseneck(F, it.w / 2, 33.2, it.d + 1.5); },
