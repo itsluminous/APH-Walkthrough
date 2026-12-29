@@ -43,7 +43,7 @@ export const WORKS = [
   W('foyer', 'foyer', 'Shoe rack, bench and tall unit', ['foy_bench', 'foy_shoerack', 'foy_tallunit'], [['Wood parts', 'teak'], ['Light shutters', 'hgl'], ['Inside', 'white'], ['Seat', 'ibiza'], ['Handles', 'cut'], ['Clamps', 'clamp']]),
   W('foyerpaint', 'foyer', 'Wall texture', ['foy_texturepaint'], [['Wall', 'paint']]),
   W('ceiling_f', 'foyer', 'False ceiling', [], [['Ceiling', 'plaster']]),
-  W('tv', 'living', 'TV unit and shelves', ['liv_tvconsole', 'liv_displaycolumn', 'liv_shelf_upper', 'liv_shelf_lower'], [['Top, column and shelves', 'teak'], ['Console fronts', 'coffee'], ['Inside', 'linenB'], ['Column door', 'clear'], ['Column light', 'led'], ['Clamps', 'clamp'], ['Handles', 'cut']]),
+  W('tv', 'living', 'TV unit and shelves', ['liv_tvconsole', 'liv_displaycolumn', 'liv_shelf_upper', 'liv_shelf_lower'], [['Top, column and shelves', 'teak'], ['Console fronts', 'coffee'], ['Inside', 'linenB'], ['Column door and drop-down centres', 'clear'], ['Column light', 'led'], ['Clamps', 'clamp'], ['Handles', 'cut']]),
   W('tvwall', 'living', 'TV wall', ['liv_tvwallpaper'], [['Wallpaper', 'paper']]),
   W('pooja', 'living', 'Pooja unit', ['liv_pooja', 'liv_stool_outer'], [['Frame, crown and sit-out bench', 'teak'], ['Drawer and shutters', 'hgl'], ['Inside', 'white'], ['Lights', 'spot'], ['Handles', 'cut'], ['Blind', 'blind'], ['Clamps', 'clamp']]),
   W('breakfast', 'living', 'Breakfast counter', ['din_breakfast_top', 'din_breakfast_post'], [['Top', 'galaxy'], ['Leg', 'post'], ['Clamps', 'clamp']]),

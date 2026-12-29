@@ -9,7 +9,7 @@ import { encode9e5 } from '../../src/engine/lightdata.js';
 
 const kit = buildHome(), renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance' }), gl = renderer.getContext(); gl.getExtension('EXT_color_buffer_float');
 const mats = kit.parts.map((p) => (p ? partMatrix(p, p.open0) : new THREE.Matrix4())), nms = mats.map((m) => new THREE.Matrix3().getNormalMatrix(m));
-const NOHIT = new Set(['glass', 'smoke', 'sheer', 'frosted']);
+const NOHIT = new Set(['glass', 'panelGlass', 'smoke', 'sheer', 'frosted']);
 const on = (layer, v) => layer === 'structure' || (layer === 'bare' && !v.interior) || (layer === 'builtin' && v.interior) || (layer === 'loose' && v.furniture);
 const p = new THREE.Vector3(), n = new THREE.Vector3(), col = new THREE.Color();
 function world(b, i) { p.fromArray(b.pos, i * 3); n.fromArray(b.nor, i * 3); const q = b.part[i]; if (q) { p.applyMatrix4(mats[q]); n.applyMatrix3(nms[q]).normalize(); } }

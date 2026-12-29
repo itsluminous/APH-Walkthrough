@@ -36,6 +36,7 @@ export const PALETTE = {
   blackGlass:  { color: 0x08090a, rough: 0.06 },
   smoke:       { color: 0x141516, rough: 0.07, opacity: 0.62, glass: true },      // black tinted glass
   glass:       { color: 0xdfeef2, rough: 0.03, opacity: 0.1, glass: true },
+  panelGlass:  { color: 0xc9dde0, rough: 0.04, opacity: 0.36, glass: true },     // clear glass in a small frame, with enough body to read as glass
   frosted:     { color: 0xe8f0f2, rough: 0.4, opacity: 0.75, glass: true },
   upvc:        { color: 0xf4f5f4, rough: 0.35 },
   rail:        { color: 0x26282a, rough: 0.45, metal: 0.3 },
