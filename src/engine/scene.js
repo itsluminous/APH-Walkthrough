@@ -1,5 +1,6 @@
 // Real-time view of the home: baked light + real-time sun, room reflections, moving doors and shutters.
 import * as THREE from 'three';
+import { MeshBVH } from 'three-mesh-bvh';
 import { buildHome, FLAT } from './build/index.js';
 import { partMatrix } from './build/kit.js';
 import { DROP_Z } from './build/shell.js';
@@ -42,11 +43,21 @@ export class Walkthrough {
     this.hit = k.proxies.map((p) => { const m = new THREE.Mesh(new THREE.BoxGeometry(...p.size.map((s) => Math.max(s, 0.03)))); m.userData = { part: p.part, base: p.m }; m.matrixAutoUpdate = false; return m; }); this.ray = new THREE.Raycaster(); this.ray.far = REACH; this.wallHit = this.meshes.filter((m) => m.userData.kind === 'lm' && !m.material.transparent);
     // boxes for asking what a piece of interior work is made of, and an outline for the chosen one
     this.works = FLAT.furniture.filter((it) => workOf(it.id)).map((it) => { const [x0, y0, x1, y1] = it.bbox, m = new THREE.Mesh(new THREE.BoxGeometry(Math.max(x1 - x0, 1.2) * M, it.h * M, Math.max(y1 - y0, 1.2) * M)); m.position.set(it.x * M, (it.elevation + it.h / 2) * M, it.y * M); m.updateMatrixWorld(); m.userData = it; return m; });
-    this.solids = FLAT.furniture.filter((i) => /^(sofa|bed|appliance)$/.test(i.type) && i.layer === 'loose').map((i) => ({ id: i.id, layer: i.layer, box: new THREE.Box3(new THREE.Vector3(i.bbox[0] * M, i.elevation * M, i.bbox[1] * M), new THREE.Vector3(i.bbox[2] * M, (i.elevation + i.h) * M, i.bbox[3] * M)) }));
+    this.solid = this.solidLayers();
     this.marks = new THREE.Group(); this.scene.add(this.marks); this.markMat = new THREE.LineBasicMaterial({ color: 0xff6a2b, toneMapped: false, depthTest: false, transparent: true });
     this.mirrorSetup();
   }
-  pickWork(ndc) { this.ray.setFromCamera(ndc || new THREE.Vector2(), this.cam); this.ray.far = 9; const h = this.ray.intersectObjects(this.works.filter((m) => this.layerOn(m.userData.layer)), false)[0], w = h && this.ray.intersectObjects(this.wallHit.filter((m) => m.visible), false)[0]; this.ray.far = REACH; return !h || (w && w.distance < h.distance - 0.06) ? null : workOf(h.object.userData.id); }
+  // everything that stands still and is not glass, one search tree per layer: what the eye cannot see past, the pointer cannot reach past
+  solidLayers() {
+    const by = {}; for (const m of this.meshes) if (!m.material.transparent && m.userData.layer !== 'caps') (by[m.userData.layer] ??= []).push(m.geometry);
+    return Object.entries(by).map(([layer, list]) => {
+      const pos = new Float32Array(list.reduce((n, g) => n + g.attributes.position.array.length, 0)), idx = []; let at = 0;
+      for (const g of list) { const p = g.attributes.aPart?.array, I = g.index.array; pos.set(g.attributes.position.array, at * 3); for (let i = 0; i < I.length; i += 3) if (!p?.[I[i]]) idx.push(at + I[i], at + I[i + 1], at + I[i + 2]); at += g.attributes.position.count; }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(idx); return { layer, bvh: new MeshBVH(g) };
+    });
+  }
+  blocked(d) { return this.solid.some((s) => this.layerOn(s.layer) && s.bvh.raycastFirst(this.ray.ray, THREE.DoubleSide, 0, d - 0.06)); }
+  pickWork(ndc) { this.ray.setFromCamera(ndc || new THREE.Vector2(), this.cam); this.ray.far = 9; const h = this.ray.intersectObjects(this.works.filter((m) => this.layerOn(m.userData.layer)), false)[0]; this.ray.far = REACH; return !h || this.blocked(h.distance) ? null : workOf(h.object.userData.id); }
   mark(work) { for (const l of this.marks.children) l.geometry.dispose(); this.marks.clear(); this.marked = work; if (!work) return; for (const m of this.works) if (work.items.includes(m.userData.id)) { const l = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), this.markMat); l.position.copy(m.position); l.scale.setScalar(1.004); l.renderOrder = 30; this.marks.add(l); } }
   face(work) { // stand in the work's room and turn towards it
     if (work.room !== this.room) { this.goto(work.room); this.step(0); } const b = new THREE.Box3(); for (const m of this.works) if (work.items.includes(m.userData.id)) b.expandByObject(m); if (b.isEmpty()) return; const c = b.getCenter(new THREE.Vector3()), p = this.player, d = Math.hypot(c.x - p.x, c.z - p.z), dy = c.y - this.cam.position.y; let yaw = Math.atan2(-(c.x - p.x), -(c.z - p.z)); yaw += Math.round((p.ty - yaw) / (2 * Math.PI)) * 2 * Math.PI; p.ty = yaw; p.tp = Math.max(-0.7, Math.min(0.5, Math.atan2(dy, Math.max(d, 0.5)) * 0.8));
@@ -120,9 +131,8 @@ export class Walkthrough {
     c.addEventListener('wheel', (e) => { if (!this.active) return; e.preventDefault(); const d = e.deltaY * (e.deltaMode ? 16 : 1); this.setZoom(this.zoom * Math.exp(-Math.max(-120, Math.min(120, d)) * (e.ctrlKey ? 0.01 : 0.0022)), locked() ? null : ndcOf(e.clientX, e.clientY)); }, { passive: false });
   }
   cast(ndc) {
-    this.ray.setFromCamera(ndc, this.cam); const h = this.ray.intersectObjects(this.hitOn, false)[0]; if (!h) return null; const part = h.object.userData.part, own = this.kit.parts[part].item, ry = this.ray.ray, v = this.tmpV ??= new THREE.Vector3();
-    for (const s of this.solids) if (s.id !== own && this.layerOn(s.layer) && ry.intersectBox(s.box, v) && v.distanceTo(ry.origin) < h.distance - 0.06) return null; // a sofa or bed in front
-    const w = this.ray.intersectObjects(this.wallHit.filter((m) => m.visible), false)[0]; return w && w.distance < h.distance - 0.06 ? null : { part, d: h.distance };
+    this.ray.setFromCamera(ndc, this.cam); const h = this.ray.intersectObjects(this.hitOn, false)[0]; if (!h) return null; const part = h.object.userData.part;
+    return this.blocked(h.distance) ? null : { part, d: h.distance };
   }
   // the part under a point on screen; a near miss within `slack` pixels still counts
   pick(ndc, slack = 14) {
