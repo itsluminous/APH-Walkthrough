@@ -63,6 +63,7 @@ export const WORKS = [
   wardrobe('mwardrobe', 'master', 'Wardrobe and loft', ['mas_wardrobe', 'mas_return', 'mas_loft', 'mas_return_loft']), dresser('mdresser', 'master', ['mas_dresser', 'mas_mirror']),
   vanity('mvanity', 'toilet14', ['mb_vanity'], true),
   W('kwardrobe', 'kids', 'Wardrobe and loft', ['kid_wardrobe', 'kid_loft'], [['Lower band and plinth', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob'], ['Clamps', 'clamp']]),
+  W('kside', 'kids', 'Wardrobe side below the study table', ['kid_side_panel'], [['Side panel', 'teak']], 'proposed'),
   W('kstudy', 'kids', 'Study table and overhead', ['kid_nook_table', 'kid_overhead', 'kid_nook_backlight'], [['Table and open shelf', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenB'], ['Light', 'led'], ['Overhead handles', 'ext'], ['Clamps', 'clamp']]),
   wardrobe('gwardrobe', 'gbd', 'Wardrobe and loft', ['gbd_wardrobe', 'gbd_return', 'gbd_loft', 'gbd_return_loft']), dresser('gdresser', 'gbd', ['gbd_dresser', 'gbd_mirror']),
   vanity('gvanity', 'toilet9', ['gb_vanity'], true),
