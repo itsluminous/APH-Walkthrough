@@ -299,7 +299,9 @@ const ITEM = {
   utl_wm_new(F, it) { const { W, D, H } = machine(F, it); F.box('blackGlass', W * 0.42, W * 0.7, H - 4.6, H - 1.6, -0.12, 0, { r: 0.05 }); F.cyl('steel', W * 0.3, H - 3.1, -0.4, 1.1, 0.8, 'z', { seg: 24 }); F.box('plateDark', 1.4, W * 0.22, H - 4.4, H - 1.8, -0.06, 0, { r: 0.03 });
     F.geom('darkSteel', new THREE.TorusGeometry(7.1, 1, 12, 48), { at: [W / 2, H * 0.47, -0.3] }); F.cyl('blackGlass', W / 2, H * 0.47, -0.25, 6.5, 0.6, 'z', { seg: 40 }); F.box('darkSteel', W / 2 + 6.4, W / 2 + 7.8, H * 0.47 - 1.6, H * 0.47 + 1.6, -1.6, -0.9, { r: 0.2 }); },
   utl_dw_new(F, it) { const { W, H } = machine(F, it); F.box('blackGlass', W * 0.3, W * 0.7, H - 4.2, H - 2, -0.12, 0, { r: 0.05 }); F.box('darkSteel', 0.3, W - 0.3, H - 5.7, H - 5.5, -0.03, 0.05, { r: 0 }); F.box('darkSteel', W * 0.3, W * 0.7, H - 7.6, H - 6.2, -0.1, 0.05, { r: 0.05 }); },
-  pas_pipebox(F, it) { F.box('ceiling', 0, it.w, it.elevation, it.elevation + it.h, 0, it.d, { r: 0, seg: 5, skip: 'KTLR' }); },
+  pas_pipebox(F, it, k) { // painted and lit exactly like the passage walls, so it reads as part of the wall
+    const W = it.w, z = it.elevation, D = it.d, o = F.p(0, z, D); F.panel('wallCream', 0, W, z, z + it.h, 0); k.lmRect('wallCream', o, F.p(W, z, D).sub(o), F.p(0, z, 0).sub(o));
+  },
   utl_wallcab_end(F, it) { const z = it.elevation; carcass(F, 0, it.w, z, z + it.h, it.d, { div: [22.45], shelves: [[z + 11, 0.7, 22.1], [z + 6.7, 22.8, it.w - 0.7]] }); row(F, 0, it.w, z, z + it.h, 2, { mat: 'ivory', ext: 1 }); },
   utl_gasmeter(F, it) { const z = it.elevation, W = it.w, D = it.d; F.box('meter', 0.4, W - 0.4, z + 0.2, z + it.h - 1, 1, D - 1, { r: 0.6 }); F.box('blackGlass', 2, W - 2, z + 4.4, z + 6, 0.9, 1.1, { r: 0 }); F.box('gasYellow', 1.6, W - 1.6, z + 1.4, z + 3.4, 0.92, 1.1, { r: 0 }); for (const u of [2.4, W - 2.4]) F.cyl('gasYellow', u, z + it.h, D / 2, 0.4, 2.6, 'y'); F.tube('gasYellow', [[2.4, z + it.h + 1, D / 2], [2.4, 88, D / 2], [2.4, 90, D - 0.5]], 0.35, { n: 20 }); },
   // ---------------- bathrooms

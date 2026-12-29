@@ -31,6 +31,7 @@ export const FINISHES = {
   paint:  { code: '', name: 'Texture paint', kind: 'By owner', pal: 'terracotta', status: 'client' },
   blind:  { code: '', name: 'Printed blind', kind: 'By owner', pal: 'blind', status: 'client' },
   tiles:  { code: '', name: 'Existing wall tiles', kind: 'Already on site', pal: 'dado' },
+  wallpaint: { code: '', name: 'Same paint as the passage walls', kind: 'Wall paint', pal: 'wallCream' },
   plaster:{ code: '', name: 'White, not listed in the sheet', kind: 'Ceiling', pal: 'ceiling', status: 'open' },
 };
 
@@ -49,7 +50,7 @@ export const WORKS = [
   W('breakfast', 'living', 'Breakfast counter', ['din_breakfast_top', 'din_breakfast_post'], [['Top', 'galaxy'], ['Leg', 'post'], ['Clamps', 'clamp']]),
   W('arch', 'living', 'Arch wall', ['liv_archwall'], [['Wall', 'paint']]),
   W('ceiling_l', 'living', 'False ceiling', [], [['Ceiling', 'plaster']]),
-  W('pipebox', 'living', 'Pipe cover above the master door', ['pas_pipebox'], [['False ceiling', 'plaster']], 'proposed'),
+  W('pipebox', 'living', 'Pipe cover above the master door', ['pas_pipebox'], [['False ceiling, painted like the wall', 'wallpaint']], 'proposed'),
   W('kbase', 'kitchen', 'Base cabinets and tall unit', ['kit_base_left', 'kit_drawers_hob', 'kit_base_right', 'kit_sink_base', 'kit_base_fridgewall', 'kit_tallunit'], [['Shutters and drawers', 'mr856'], ['Inside', 'white'], ['Handles', 'gprof'], ['Clamps', 'clamp']]),
   W('kover', 'kitchen', 'Overhead cabinets', ['kit_overhead_left', 'kit_overhead_right', 'kit_overhead_fridgewall'], [['Shutters', 'mr887'], ['Glass shutters', 'tinted'], ['Inside', 'white'], ['Handles', 'ext'], ['Clamps', 'clamp']]),
   W('kshelf', 'kitchen', 'Open shelves', ['kit_shelfbox_left', 'kit_shelfbox_right'], [['Shelves', 'teak']]),
