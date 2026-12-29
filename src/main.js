@@ -51,7 +51,7 @@ const canvas = () => walk.renderer?.domElement, unlock = () => document.pointerL
 const lock = () => { if (matchMedia('(pointer:fine)').matches && canvas()?.requestPointerLock) Promise.resolve(canvas().requestPointerLock()).catch(() => { /* dragging still works */ }); };
 function toggle(k) {
   state[k] = !state[k]; sync(); if (k === 'proposed' || k === 'interior') mat.refresh();
-  if (k === 'proposed') toast(!state.interior ? 'The proposed changes are interior work. Turn on Interior (I) to see them.' : state.proposed ? 'Proposed: fire pipe above the master door boxed in, utility sink on one flat counter under the wall cabinet, and wood on the kids\' wardrobe side below the table.' : 'Current: the interior company\'s design as drawn.', 7000);
+  if (k === 'proposed') toast(!state.interior ? 'The proposed changes are interior work. Turn on Interior (I) to see them.' : state.proposed ? 'Proposed: fire pipe above the master door boxed in, utility sink on one flat counter under the wall cabinet, wood on the kids\' wardrobe side below the table, wood skirting on the tall unit beside the pooja, and three shelves a side in the pooja unit.' : 'Current: the interior company\'s design as drawn.', 7000);
 }
 function view(v) { state.view = v; if (v === '2d') unlock(); sync(); }
 function enter() { started = true; body.classList.remove('start'); sync(); canvas()?.focus?.(); }
