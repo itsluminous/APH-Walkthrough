@@ -231,6 +231,9 @@ function renderOpening(op) {
     for (const m of [-1, 0, 1]) {
       g.appendChild(svgEl('line', { x1: x0 + dx * m, y1: y0 + dy * m, x2: x1 + dx * m, y2: y1 + dy * m, stroke: '#2B6CB0', 'stroke-width': 0.9, 'vector-effect': 'non-scaling-stroke' }));
     }
+  } else if (op.type === 'shutter') {
+    // solid shutter on the room face of the wall
+    g.appendChild(svgEl('line', { x1: x0, y1: y0 - 3.5, x2: x1, y2: y1 - 3.5, stroke: '#6B7280', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
   } else if (op.type === 'sliding') {
     // double line (two overlapping leaves) across the gap
     const perp = 2.2;

@@ -118,9 +118,10 @@ function opening(k, FLAT, o, H) {
   R(P(a, z1, 0), vec(P(a, z1, 0), P(b, z1, 0)), vec(P(a, z1, 0), P(a, z1, t)), z1 >= H - 0.1 ? 'ceiling' : wm);
   const fm = z0 > 0 ? wm : FLOOR[o.type === 'opening' ? 'living' : (other?.id ?? room.id)] || 'floorTile';
   R(P(a, z0, t), vec(P(a, z0, t), P(b, z0, t)), vec(P(a, z0, t), P(a, z0, 0)), fm, { uv: (s, q, p) => [p.x, -p.z] });
-  if (o.type !== 'door' && o.type !== 'opening') k.portals.push({ c: P((a + b) / 2, (z0 + z1) / 2, t / 2), u: vec(P(a, z0, 0), P(b, z0, 0)), v: vec(P(a, z0, 0), P(a, z1, 0)), n: P(0, 0, 0).sub(P(0, 0, 1)).normalize() });
+  if (o.type === 'window' || o.type === 'sliding') k.portals.push({ c: P((a + b) / 2, (z0 + z1) / 2, t / 2), u: vec(P(a, z0, 0), P(b, z0, 0)), v: vec(P(a, z0, 0), P(a, z1, 0)), n: P(0, 0, 0).sub(P(0, 0, 1)).normalize() });
   if (o.type === 'door') door(k, F, o, a, b, z1, t, HINGE[f][o.hinge]);
   else if (o.type === 'sliding' || o.type === 'window') window_(k, F, o, a, b, z0, z1, t);
+  else if (o.type === 'shutter') cableShutter(F, a, b, z0, z1, t);
 }
 
 function door(k, F, o, a, b, z1, t, side) {
@@ -145,8 +146,17 @@ function door(k, F, o, a, b, z1, t, side) {
   const p = F.p(a, 0, 0), q = F.p(b, 0, 1.5); k.collide(p.x / M, p.z / M, q.x / M, q.z / M, { part });
 }
 
+// solid white shutter in a white frame over a closed cable recess (utility_6, utility_7); the recess depth is assumed
+function cableShutter(F, a, b, z0, z1, t) {
+  const m = 'upvc', fr = 1.9, B = (u0, u1, p, q, d0, d1, x) => F.box(m, u0, u1, p, q, d0, d1, { seg: 24, ...x }), u0 = a + fr, u1 = b - fr, p = z0 + fr, q = z1 - fr, mid = (p + q) / 2 + 1.5;
+  B(a - 0.1, u0, z0 - 0.1, z1 + 0.1, -0.3, 2.6); B(u1, b + 0.1, z0 - 0.1, z1 + 0.1, -0.3, 2.6); B(u0, u1, q, z1 + 0.1, -0.3, 2.6); B(u0, u1, z0 - 0.1, p, -0.3, 2.6);
+  B(a, b, z0, z1, t - 0.7, t - 0.1);
+  const part = F.hinge(u0, u1, p, q, 'R', { d: -0.1, th: 1.3, angle: 88, label: 'cable shutter' }), P = { part };
+  B(u0 + 0.08, u1 - 0.08, p + 0.08, q - 0.08, 0, 1.2, P);
+  B(u0 + 0.8, u0 + 1.7, mid - 0.4, mid + 1.6, -0.35, 0, { ...P, r: 0.15 }); B(u0 + 1, u0 + 1.5, mid + 0.4, mid + 0.9, -1.1, -0.3, P); B(u0 + 0.95, u0 + 1.55, mid - 2.6, mid + 1, -1.5, -1, { ...P, r: 0.22 });
+}
 function window_(k, F, o, a, b, z0, z1, t) {
-  const m = 'upvc', fr = 1.8, c = t / 2, slider = o.type === 'sliding' && z0 === 0, vent = /vent/.test(o.id), small = o.id === 'op_utility_small_window';
+  const m = 'upvc', fr = 1.8, c = t / 2, slider = o.type === 'sliding' && z0 === 0, vent = /vent/.test(o.id);
   const B = (u0, u1, zz0, zz1, d0, d1, x) => F.box(m, u0, u1, zz0, zz1, d0, d1, { seg: 24, ...x });
   B(a - 0.1, a + fr, z0, z1, c - 2, c + 2); B(b - fr, b + 0.1, z0, z1, c - 2, c + 2); B(a + fr, b - fr, z1 - fr, z1 + 0.1, c - 2, c + 2); B(a + fr, b - fr, z0, z0 + (slider ? 0.9 : fr), c - 2, c + 2);
   if (z0 > 0) { const over = vent ? 0.4 : 1; F.box('granite', a - 0, b + 0, z0, z0 + 0.7, -over, c - 2, { seg: 24 }); }
@@ -162,7 +172,6 @@ function window_(k, F, o, a, b, z0, z1, t) {
     B(s0, s0 + w, zz0, zz1, d - 0.7, d + 0.7, P); B(s1 - w, s1, zz0, zz1, d - 0.7, d + 0.7, P); B(s0 + w, s1 - w, zz0, zz0 + w, d - 0.7, d + 0.7, P); B(s0 + w, s1 - w, zz1 - w, zz1, d - 0.7, d + 0.7, P);
     glass(s0 + w, s1 - w, zz0 + w, zz1 - w, d, part);
   };
-  if (small) { const part = F.hinge(u0, u1, zz0, zz1, 'R', { d: c - 1, label: 'window' }); sash(u0, u1, c - 0.4, part); F.box('steel', u0 + 0.6, u0 + 1.3, (zz0 + zz1) / 2 - 2.5, (zz0 + zz1) / 2 + 2.5, c - 2, c - 1.1, { part, r: 0.2 }); return; }
   const mid = (u0 + u1) / 2;
   sash(mid - 1.2, u1, c + 0.9, 0);
   const part = F.slide(u0, mid + 1.2, zz0, zz1, mid - u0 - 3, { along: 'u', d: c - 1.6, label: slider ? 'balcony door' : 'window' });

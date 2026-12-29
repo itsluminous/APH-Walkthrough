@@ -185,11 +185,12 @@ export class Frame {
   }
   slide(u0, u1, z0, z1, travel, o = {}) {
     const dir = (o.along === 'u' ? V(Math.sign(travel), 0, 0) : V(0, 0, 1)).applyMatrix3(this.nm).normalize();
-    return this._part({ type: 'slide', dir, amount: Math.abs(travel) * M, open0: o.open ? 1 : 0, label: o.label, door: o.door }, u0, u1, z0, z1, o.d ?? 0, o.th ?? 0.75);
+    return this._part({ type: 'slide', dir, amount: Math.abs(travel) * M, open0: o.open ? 1 : 0, label: o.label, door: o.door }, u0, u1, z0, z1, o.d ?? 0, o.th ?? 0.75, o.boxes);
   }
-  _part(part, u0, u1, z0, z1, d, th) {
+  // `boxes` [u0,u1,z0,z1,d0,d1]: what can be pointed at, for a piece you can see through
+  _part(part, u0, u1, z0, z1, d, th, boxes = [[u0, u1, z0, z1, d, d + th]]) {
     const k = this.k, i = k.parts.length; Object.assign(part, { i, item: k.item?.id ?? null, room: k.room, layer: k.layer }); k.parts.push(part);
-    k.proxies.push({ part: i, m: this.m.clone().multiply(new THREE.Matrix4().makeTranslation((u0 + u1) / 2 * M, (z0 + z1) / 2 * M, -(d + th / 2) * M)), size: [(u1 - u0) * M, (z1 - z0) * M, th * M] });
+    for (const [a, b, p, q, e, f] of boxes) k.proxies.push({ part: i, m: this.m.clone().multiply(new THREE.Matrix4().makeTranslation((a + b) / 2 * M, (p + q) / 2 * M, -(e + f) / 2 * M)), size: [(b - a) * M, (q - p) * M, (f - e) * M] });
     return i;
   }
 }

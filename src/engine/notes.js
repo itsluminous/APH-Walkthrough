@@ -87,7 +87,7 @@ export function makeNotes(scene, FLAT) {
 export function describe(t, unit) {
   const it = t.it, f = (v) => fmt(v, unit), src = { measured: 'Measured by the designer', brochure: 'From the builder’s brochure', derived: 'Worked out from other measurements' };
   if (t.kind === 'point') return { name: it.name, size: `Centre ${f(it.z)} above the floor`, source: it.source === 'reference' ? 'From the reference flat, not in the designer’s drawings' : 'Position read off the designer’s drawings' };
-  if (t.kind === 'opening') return { name: { door: 'Door', sliding: 'Sliding door', window: 'Window', ventilator: 'Ventilator', opening: 'Opening', open: 'Opening' }[it.type] || 'Opening', size: `W ${f(it.width)} × H ${f(it.height)}`, place: it.sill > 1 ? `Sill ${f(it.sill)} above the floor` : '', source: src[it.provenance] || 'Estimated' };
+  if (t.kind === 'opening') return { name: { door: 'Door', sliding: 'Sliding door', window: 'Window', shutter: 'Cable shutter', ventilator: 'Ventilator', opening: 'Opening', open: 'Opening' }[it.type] || 'Opening', size: `W ${f(it.width)} × H ${f(it.height)}`, place: it.sill > 1 ? `Sill ${f(it.sill)} above the floor` : '', source: src[it.provenance] || 'Estimated' };
   const q = size(it), top = it.elevation + it.h, p = [['W', q.w], ['D', q.d], ['H', q.h]].filter(([, n]) => n >= 0.4).map(([k, n]) => `${k} ${f(n)}`).join(' × ');
   return { name: it.name.replace(/\s*\([^)]*\)/g, ''), size: p, place: it.elevation > 1 ? `Bottom ${f(it.elevation)}, top ${f(top)} above the floor` : '', inside: (it.interiorDims || []).map((d) => `${d.label.replace(/\s*\([^)]*\)/g, '')}: ${[['W', d.w], ['D', d.d], ['H', d.h]].filter(([, n]) => n).map(([k, n]) => `${k} ${f(n)}`).join(' × ')}`), source: src[it.provenance] || 'Estimated' };
 }
