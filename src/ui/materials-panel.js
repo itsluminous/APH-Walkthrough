@@ -21,6 +21,7 @@ export function createMaterialsPanel(root, roomList, on) {
     } else if (d.metal) bg = `linear-gradient(135deg,#fff8,#fff0 35%,#0003 60%,#fff6), ${bg}`; else if (d.glass) bg = `linear-gradient(135deg,#fffc,#fff3 40%,#fff9), ${bg}`; else if (d.rough < 0.3) bg = `linear-gradient(125deg,#fff0 30%,#fff9 46%,#fff0 60%), ${bg}`;
     cache.set(pal, bg); chip.style.background = bg;
   }
+  const works = () => WORKS.filter((w) => !w.plan || w.plan === on.plan());
   const chip = (f, cls = 'sw') => { const c = el('i', cls); paint(c, f.pal); return c; };
   const badge = (f) => f.status && el('em', f.status, STATUS[f.status]);
   function row(part, f) { const r = el('div', 'fin'), t = el('div'), n = el('b', '', label(f)), b = badge(f); t.append(el('small', '', part), n); if (b) n.append(' ', b); t.append(el('span', '', f.kind)); if (f.note) t.append(el('p', '', f.note)); r.append(chip(f), t); return r; }
@@ -32,13 +33,14 @@ export function createMaterialsPanel(root, roomList, on) {
     if (!isOpen) return; const top = el('header'), tabs = el('div', 'tabs'), body = el('div', 'list');
     for (const [k, t] of [['room', names[room] || room], ['all', 'All finishes']]) { const b = el('button', '', t); b.setAttribute('aria-pressed', tab === k); b.onclick = () => { tab = k; draw(); }; tabs.append(b); }
     const x = el('button', 'x', '×'); x.setAttribute('aria-label', 'Close materials'); x.onclick = on.close; top.append(tabs, x);
-    if (tab === 'room') { const L = WORKS.filter((w) => w.room === room); body.append(...L.map(card)); if (!L.length) body.append(el('p', 'none', 'No interior work in this room.')); } else for (const [k, f] of Object.entries(FINISHES)) {
-      const used = WORKS.filter((w) => w.parts.some((p) => p[1] === k)); if (!used.length) continue; const r = row(used.length > 1 ? `Used in ${used.length} places` : 'Used in 1 place', f), u = el('div', 'used'); for (const w of used) { const b = el('button', '', `${(names[w.room] || w.room).replace(' and dining', '')}: ${w.name[1] === w.name[1].toUpperCase() ? w.name : w.name[0].toLowerCase() + w.name.slice(1)}`); b.onclick = () => { tab = 'room'; room = w.room; sel = w; draw(); on.pick(w, true); }; u.append(b); } r.lastChild.append(u); body.append(r); }
+    if (tab === 'room') { const L = works().filter((w) => w.room === room); body.append(...L.map(card)); if (!L.length) body.append(el('p', 'none', 'No interior work in this room.')); } else for (const [k, f] of Object.entries(FINISHES)) {
+      const used = works().filter((w) => w.parts.some((p) => p[1] === k)); if (!used.length) continue; const r = row(used.length > 1 ? `Used in ${used.length} places` : 'Used in 1 place', f), u = el('div', 'used'); for (const w of used) { const b = el('button', '', `${(names[w.room] || w.room).replace(' and dining', '')}: ${w.name[1] === w.name[1].toUpperCase() ? w.name : w.name[0].toLowerCase() + w.name.slice(1)}`); b.onclick = () => { tab = 'room'; room = w.room; sel = w; draw(); on.pick(w, true); }; u.append(b); } r.lastChild.append(u); body.append(r); }
     const keep = tab === draw.tab && room === draw.room ? root.querySelector('.list')?.scrollTop : 0; draw.tab = tab; draw.room = room; root.replaceChildren(top, body); body.scrollTop = keep || 0; if (tab === 'room' && sel) { const c = body.querySelector('.on'); if (c) { const a = c.offsetTop - body.offsetTop; if (a < body.scrollTop || a + c.offsetHeight > body.scrollTop + body.clientHeight) body.scrollTop = a - 6; } }
   }
   return {
     open(v) { if (v === isOpen) return; isOpen = v; root.hidden = !v; if (v) { tab = 'room'; draw(); } else sel = null; },
     setRoom(id) { const r = roomKey(id); if (r === room) return; room = r; if (sel && sel.room !== r) { sel = null; on.pick(null); } if (tab === 'room') draw(); },
+    refresh() { if (sel?.plan && sel.plan !== on.plan()) { sel = null; on.pick(null); } draw(); },
     show(w) { sel = w; room = w.room; tab = 'room'; draw(); on.pick(w, false); },
   };
 }

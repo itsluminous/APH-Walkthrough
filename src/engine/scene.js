@@ -12,6 +12,7 @@ import { Player } from './player.js';
 import { makeNotes } from './notes.js';
 import { VIEWS } from './views.js';
 import { workOf } from '../data/materials.js';
+import { layerOn, layerOf } from '../data/layers.js';
 
 const BASE = import.meta.env.BASE_URL, REACH = 4.5, ZMAX = 4, H = FLAT.meta.ceilingHeight.value;
 export class Walkthrough {
@@ -57,15 +58,15 @@ export class Walkthrough {
     });
   }
   blocked(d) { return this.solid.some((s) => this.layerOn(s.layer) && s.bvh.raycastFirst(this.ray.ray, THREE.DoubleSide, 0, d - 0.06)); }
-  pickWork(ndc) { this.ray.setFromCamera(ndc || new THREE.Vector2(), this.cam); this.ray.far = 9; const h = this.ray.intersectObjects(this.works.filter((m) => this.layerOn(m.userData.layer)), false)[0]; this.ray.far = REACH; return !h || this.blocked(h.distance) ? null : workOf(h.object.userData.id); }
+  pickWork(ndc) { this.ray.setFromCamera(ndc || new THREE.Vector2(), this.cam); this.ray.far = 9; const h = this.ray.intersectObjects(this.works.filter((m) => this.layerOn(layerOf(m.userData))), false)[0]; this.ray.far = REACH; return !h || this.blocked(h.distance) ? null : workOf(h.object.userData.id); }
   mark(work) { for (const l of this.marks.children) l.geometry.dispose(); this.marks.clear(); this.marked = work; if (!work) return; for (const m of this.works) if (work.items.includes(m.userData.id)) { const l = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), this.markMat); l.position.copy(m.position); l.scale.setScalar(1.004); l.renderOrder = 30; this.marks.add(l); } }
   face(work) { // stand in the work's room and turn towards it
     if (work.room !== this.room) { this.goto(work.room); this.step(0); } const b = new THREE.Box3(); for (const m of this.works) if (work.items.includes(m.userData.id)) b.expandByObject(m); if (b.isEmpty()) return; const c = b.getCenter(new THREE.Vector3()), p = this.player, d = Math.hypot(c.x - p.x, c.z - p.z), dy = c.y - this.cam.position.y; let yaw = Math.atan2(-(c.x - p.x), -(c.z - p.z)); yaw += Math.round((p.ty - yaw) / (2 * Math.PI)) * 2 * Math.PI; p.ty = yaw; p.tp = Math.max(-0.7, Math.min(0.5, Math.atan2(dy, Math.max(d, 0.5)) * 0.8));
   }
   setPart(i) { const p = this.kit.parts[i], m = p ? partMatrix(p, this.t[i] * this.t[i] * (3 - 2 * this.t[i])) : new THREE.Matrix4(); m.toArray(this.partData, i * 16); this.partTex.needsUpdate = true; return m; }
-  layerOn(l) { const s = this.state; return l === 'structure' || (l === 'bare' && !s.interior) || (l === 'builtin' && s.interior) || (l === 'loose' && s.furniture) || (l === 'caps' && this.overview); }
+  layerOn(l) { return l === 'caps' ? !!this.overview : layerOn(l, this.state); }
   async applyVariant() {
-    const s = this.state, name = lightName(s.night, s.interior, s.furniture), tok = this.tok = Symbol(); this.lights ??= new Map(); let L = this.lights.get(name);
+    const s = this.state, name = lightName(s.night, s.interior, s.furniture, s.proposed), tok = this.tok = Symbol(); this.lights ??= new Map(); let L = this.lights.get(name);
     if (!L) { try { L = await loadLight(`${BASE}assets/light/${name}`, this.kit); this.lights.set(name, L); if (this.lights.size > 3) { const k0 = this.lights.keys().next().value; this.lights.get(k0).map.dispose(); this.lights.delete(k0); } } catch (e) { console.error(e); this.hooks.error?.('Lighting data could not be loaded. Check the connection and reload.'); } }
     if (tok !== this.tok) return; if (!L) { for (const m of this.meshes) m.visible = this.layerOn(m.userData.layer); return; } const seen = new Set();
     for (const m of this.meshes) { const u = m.userData; m.visible = this.layerOn(u.layer); if (u.kind === 'lm') { const mm = m.material; if (!mm.lightMap) mm.needsUpdate = true; mm.lightMap = L.map; seen.add(mm); } else if (m.visible) { const a = m.geometry.attributes.aLight; a.array.set(L.verts.subarray(u.at * 3, (u.at + u.cnt) * 3)); a.needsUpdate = true; } }
@@ -146,7 +147,7 @@ export class Walkthrough {
   toggle(i) { this.goal[i] = this.goal[i] > 0.5 ? 0 : 1; }
   goto(id) { const v = VIEWS[id]; if (!v) return; const q = this.state.furniture || this.state.interior || !v.bare ? v.at : v.bare; this.setZoom(1); this.player.place(...q); [this.player.x, this.player.z] = this.player.resolve(this.player.x, this.player.z); this.player.apply(); this.fade = 0; }
   setOverview(on) { this.overview = on; this.roof.visible = !on; for (const m of this.meshes) m.visible = this.layerOn(m.userData.layer) && !(on && m.userData.mat === 'ceiling') && !(on && /lamp|led/.test(m.userData.mat)); this.renderer.shadowMap.needsUpdate = true; }
-  async set(state) { const o = this.state, v = ['night', 'interior', 'furniture'].some((k) => o[k] !== state[k]); Object.assign(this.state, state); this.notes?.update(this.state); this.aimed = undefined; if (!this.state.dimensions) this.hooks.size?.(null); if (state.room) this.goto(state.room); if (v && this.clock) { await this.applyVariant();[this.player.x, this.player.z] = this.player.resolve(this.player.x, this.player.z); } }
+  async set(state) { const o = this.state, v = ['night', 'interior', 'furniture', 'proposed'].some((k) => o[k] !== state[k]); Object.assign(this.state, state); this.notes?.update(this.state); this.aimed = undefined; if (!this.state.dimensions) this.hooks.size?.(null); if (state.room) this.goto(state.room); if (v && this.clock) { await this.applyVariant();[this.player.x, this.player.z] = this.player.resolve(this.player.x, this.player.z); } }
   step(dt) {
     let mv = false; for (let i = 1; i < this.t.length; i++) if (this.t[i] !== this.goal[i]) { const s = dt / 0.62; this.t[i] = this.goal[i] > this.t[i] ? Math.min(this.goal[i], this.t[i] + s) : Math.max(this.goal[i], this.t[i] - s); this.setPart(i); mv = true; } if (mv && !this.state.night) this.renderer.shadowMap.needsUpdate = true; if (this.active) this.player.update(dt); this.cam.updateMatrixWorld(); (this.frustum ??= new THREE.Frustum()).setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.cam.projectionMatrix, this.cam.matrixWorldInverse));
     const [x, y, h] = this.player.plan; const rm = FLAT.rooms.find((q) => !q.exterior && FLAT.helpers.pointInPoly(x, y, q.polygon)); if (rm && rm.id !== this.room) { this.room = rm.id; this.notes.setRoom(rm.id); this.hooks.room?.(rm.id); } this.hooks.pos?.(x, y, h);

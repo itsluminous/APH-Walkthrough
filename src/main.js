@@ -8,9 +8,10 @@ import { ROOM_LIST } from './engine/views.js';
 import { describe } from './engine/notes.js';
 import { createMaterialsPanel } from './ui/materials-panel.js';
 import { workOf } from './data/materials.js';
+import { planOf } from './data/layers.js';
 
 const $ = (id) => document.getElementById(id), KEY = 'aph-home-v4', body = document.body;
-const DEFAULTS = { view: '3d', interior: true, furniture: true, dimensions: false, labels: false, night: false, materials: false, unit: 'ftin', room: null };
+const DEFAULTS = { view: '3d', interior: true, furniture: true, proposed: true, dimensions: false, labels: false, night: false, materials: false, unit: 'ftin', room: null };
 let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* storage unavailable */ }
 const state = { ...DEFAULTS, ...saved, view: '3d', materials: false, room: null };
 if (!UNITS.includes(state.unit)) state.unit = 'ftin';
@@ -34,20 +35,24 @@ const walk = new Walkthrough($('view3d'), state, {
   error: (m) => toast(m, 12000),
 });
 window.__home = walk;
-const mat = createMaterialsPanel($('mat'), ROOM_LIST, { base: import.meta.env.BASE_URL, close: () => { state.materials = false; sync(); }, pick(w, fromList) { walk.mark?.(w); if (w && fromList && state.view === '3d') { if (w.items.length && !(state.interior)) { state.interior = true; sync(); } walk.face?.(w); } } });
+const mat = createMaterialsPanel($('mat'), ROOM_LIST, { base: import.meta.env.BASE_URL, plan: () => planOf(state), close: () => { state.materials = false; sync(); }, pick(w, fromList) { walk.mark?.(w); if (w && fromList && state.view === '3d') { if (w.items.length && !(state.interior)) { state.interior = true; sync(); } walk.face?.(w); } } });
 $('view2d').addEventListener('plan-item', (e) => { const w = workOf(e.detail.id); if (w) { if (!state.materials) { state.materials = true; sync(); } mat.show(w, true); } });
 
 function sync() {
   const plan = state.view === '2d'; body.classList.toggle('plan', plan); body.classList.toggle('dims', state.dimensions); $('view2d').hidden = !plan; $('view3d').style.visibility = plan ? 'hidden' : ''; walk.hidden = plan; walk.active = started && !plan;
   $('btn3d').setAttribute('aria-pressed', !plan); $('btn2d').setAttribute('aria-pressed', plan); $('btnUnits').firstElementChild.textContent = UNIT_LABEL[state.unit];
   for (const b of document.querySelectorAll('[data-key]')) b.setAttribute('aria-pressed', !!state[b.dataset.key]);
+  $('btnPlan').innerHTML = state.proposed ? '<b class="k">P</b>roposed' : 'Current<span class="kb"> (<b class="k">P</b>)</span>';
   if (plan) { if (!has2d) { has2d = true; init2d($('view2d'), FLAT, state); } update2d(state); }
   body.classList.toggle('mats', state.materials); mat.open(state.materials); if (!state.materials) walk.mark?.(null);
   walk.set(state); state.room = null; try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* private mode */ }
 }
 const canvas = () => walk.renderer?.domElement, unlock = () => document.pointerLockElement && document.exitPointerLock();
 const lock = () => { if (matchMedia('(pointer:fine)').matches && canvas()?.requestPointerLock) Promise.resolve(canvas().requestPointerLock()).catch(() => { /* dragging still works */ }); };
-function toggle(k) { state[k] = !state[k]; sync(); }
+function toggle(k) {
+  state[k] = !state[k]; sync(); if (k === 'proposed' || k === 'interior') mat.refresh();
+  if (k === 'proposed') toast(!state.interior ? 'The proposed changes are interior work. Turn on Interior (I) to see them.' : state.proposed ? 'Proposed: fire pipe above the master door boxed in, and the utility sink on one flat counter under the wall cabinet.' : 'Current: the interior company\'s design as drawn.', 6000);
+}
 function view(v) { state.view = v; if (v === '2d') unlock(); sync(); }
 function enter() { started = true; body.classList.remove('start'); sync(); canvas()?.focus?.(); }
 
@@ -65,6 +70,6 @@ for (const n of ['gesturestart', 'gesturechange']) document.addEventListener(n, 
 $('btnMenu').onclick = () => { const o = $('toggles').classList.toggle('open'); $('btnMenu').setAttribute('aria-expanded', o); };
 $('view3d').addEventListener('pointerdown', (e) => { $('toggles').classList.remove('open'); $('btnMenu').setAttribute('aria-expanded', false); if (started && e.pointerType === 'mouse' && !document.pointerLockElement) walk.dragStart = [e.clientX, e.clientY]; });
 $('view3d').addEventListener('dblclick', () => started && !document.pointerLockElement && lock());
-addEventListener('keydown', (e) => { if (!started || e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select,input')) return; const k = e.key.toLowerCase(), m = { i: 'interior', f: 'furniture', t: 'dimensions', l: 'labels', n: 'night', c: 'materials' }[k]; if (m) toggle(m); else if (k === 'u') units(); else if (k === 'm') view(state.view === '2d' ? '3d' : '2d'); else if (k === 'h') help(); else if (k === 'escape' && state.view === '2d') view('3d'); });
+addEventListener('keydown', (e) => { if (!started || e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select,input')) return; const k = e.key.toLowerCase(), m = { i: 'interior', f: 'furniture', t: 'dimensions', l: 'labels', n: 'night', c: 'materials', p: 'proposed' }[k]; if (m) toggle(m); else if (k === 'u') units(); else if (k === 'm') view(state.view === '2d' ? '3d' : '2d'); else if (k === 'h') help(); else if (k === 'escape' && state.view === '2d') view('3d'); });
 
 walk.init().then(() => { $('load').hidden = true; $('go').hidden = false; $('enter').focus({ preventScroll: true }); sync(); }).catch((e) => { console.error(e); document.querySelector('#load p').textContent = 'The 3D view could not start in this browser. The floor plan still works.'; $('go').hidden = false; $('enter').hidden = true; $('enterEmpty').textContent = 'Open the floor plan'; $('enterEmpty').onclick = () => { started = true; body.classList.remove('start'); state.view = '2d'; walk.set = () => {}; sync(); }; });

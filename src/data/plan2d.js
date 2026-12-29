@@ -19,6 +19,7 @@
 // Exports init(container, FLAT, state) and update(state) per the task contract.
 
 import { fmt, fmtDims } from './units.js';
+import { planOf } from './layers.js';
 import { workOf, FINISHES, label } from './materials.js';
 
 // ---------------------------------------------------------------- module state (per init; single instance expected)
@@ -725,6 +726,7 @@ function renderFurniture() {
     // ("make plan2d honour the Interior/Furniture layers... filter by item.layer").
     if (it.layer === 'builtin' && !showInterior) continue;
     if (it.layer === 'loose' && !showLoose) continue;
+    if (it.plan && it.plan !== planOf({ interior: showInterior, proposed: currentState?.proposed })) continue;
     gFurniture.appendChild(renderFurnitureItem(it));
   }
   gFurniture.style.display = '';
@@ -1003,7 +1005,7 @@ export function update(state) {
   if (!el) return;
   const prev = currentState;
   const roomChanged = prev.room !== state.room;
-  const layersChanged = prev.furniture !== state.furniture || prev.interior !== state.interior;
+  const layersChanged = prev.furniture !== state.furniture || prev.interior !== state.interior || prev.proposed !== state.proposed;
   currentState = { ...state }; // fresh snapshot for the next diff; see note in init()
 
   if (layersChanged) renderFurniture();

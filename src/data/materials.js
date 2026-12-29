@@ -20,7 +20,7 @@ export const FINISHES = {
   cut:    { code: '', name: 'Cut handle', kind: 'Slot cut in the shutter, no hardware' },
   ext:    { code: '', name: '5 mm shutter extension', kind: 'Finger pull, no hardware' },
   lock:   { code: '', name: 'Shutter locks', kind: 'Hardware', pal: 'black' },
-  clamp:  { code: '', name: 'Matte grey', kind: 'Hinges and clamps, confirmed by the interior team', pal: 'clamp' },
+  clamp:  { code: '', name: 'Light matte grey', kind: 'Hinges and clamps, colour from the interior team', pal: 'clamp' },
   clear:  { code: '', name: 'Clear glass', kind: 'Glass', pal: 'glass' },
   tinted: { code: '', name: 'Black tinted glass, black profile', kind: 'Profile shutter', pal: 'smoke' },
   mirror: { code: '', name: 'Plain mirror', kind: 'Mirror', pal: 'mirror' },
@@ -34,7 +34,7 @@ export const FINISHES = {
   plaster:{ code: '', name: 'White, not listed in the sheet', kind: 'Ceiling', pal: 'ceiling', status: 'open' },
 };
 
-const W = (id, room, name, items, parts) => ({ id, room, name, items, parts });
+const W = (id, room, name, items, parts, plan) => ({ id, room, name, items, parts, plan }); // plan: only in the 'current' or the 'proposed' design
 const wardrobe = (id, room, name, items) => W(id, room, name, items, [['Lower band, end panel and plinth', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob'], ['Locks', 'lock'], ['Clamps', 'clamp']]);
 const dresser = (id, room, items) => W(id, room, 'Dresser and mirror', items, [['Drawer unit', 'teak'], ['Mirror frame', 'zm'], ['Mirror', 'mirror'], ['Inside', 'linenB'], ['Handles', 'cut']]);
 const vanity = (id, room, items, open) => W(id, room, 'Vanity', items, [[open ? 'Top band and open shelf' : 'Top band', 'teak'], ['Shutters', 'hgl'], ['Inside', 'white'], ['Handles', 'cut'], ['Clamps', 'clamp']]);
@@ -49,14 +49,16 @@ export const WORKS = [
   W('breakfast', 'living', 'Breakfast counter', ['din_breakfast_top', 'din_breakfast_post'], [['Top', 'galaxy'], ['Leg', 'post'], ['Clamps', 'clamp']]),
   W('arch', 'living', 'Arch wall', ['liv_archwall'], [['Wall', 'paint']]),
   W('ceiling_l', 'living', 'False ceiling', [], [['Ceiling', 'plaster']]),
+  W('pipebox', 'living', 'Pipe cover above the master door', ['pas_pipebox'], [['False ceiling', 'plaster']], 'proposed'),
   W('kbase', 'kitchen', 'Base cabinets and tall unit', ['kit_base_left', 'kit_drawers_hob', 'kit_base_right', 'kit_sink_base', 'kit_base_fridgewall', 'kit_tallunit'], [['Shutters and drawers', 'mr856'], ['Inside', 'white'], ['Handles', 'gprof'], ['Clamps', 'clamp']]),
   W('kover', 'kitchen', 'Overhead cabinets', ['kit_overhead_left', 'kit_overhead_right', 'kit_overhead_fridgewall'], [['Shutters', 'mr887'], ['Glass shutters', 'tinted'], ['Inside', 'white'], ['Handles', 'ext'], ['Clamps', 'clamp']]),
   W('kshelf', 'kitchen', 'Open shelves', ['kit_shelfbox_left', 'kit_shelfbox_right'], [['Shelves', 'teak']]),
   W('kloft', 'kitchen', 'Lofts', ['kit_loft_hob', 'kit_loft_fridgewall'], [['Shutters', 'mr887'], ['Inside', 'white'], ['Handles', 'knob'], ['Clamps', 'clamp']]),
   W('kcounter', 'kitchen', 'Counter', ['kit_counter_hob', 'kit_counter_sink', 'kit_counter_fridgewall'], [['Top', 'granite']]),
   W('kdado', 'kitchen', 'Wall tiles', ['kit_dado_hob', 'kit_dado_sink'], [['Tiles', 'tiles']]),
-  W('ubase', 'utility', 'Sink cabinet', ['utl_sinkbase', 'utl_counter'], [['Shutters', 'mr887'], ['Counter', 'galaxy'], ['Inside', 'white'], ['Handles', 'knob'], ['Clamps', 'clamp']]),
-  W('uwm', 'utility', 'Washing machine box', ['utl_wm_platform'], [['Lid and sides', 'teak']]),
+  W('ubase', 'utility', 'Sink cabinet', ['utl_sinkbase', 'utl_counter'], [['Shutters', 'mr887'], ['Counter', 'galaxy'], ['Inside', 'white'], ['Handles', 'knob'], ['Clamps', 'clamp']], 'current'),
+  W('uwm', 'utility', 'Washing machine box', ['utl_wm_platform'], [['Lid and sides', 'teak']], 'current'),
+  W('ucounter', 'utility', 'Sink counter', ['utl_counter_new'], [['Counter and upstand', 'galaxy']], 'proposed'),
   W('uwall', 'utility', 'Wall cabinet', ['utl_wallcab_end'], [['Shutters', 'mr887'], ['Inside', 'white'], ['Handles', 'ext'], ['Clamps', 'clamp']]),
   wardrobe('mwardrobe', 'master', 'Wardrobe and loft', ['mas_wardrobe', 'mas_return', 'mas_loft', 'mas_return_loft']), dresser('mdresser', 'master', ['mas_dresser', 'mas_mirror']),
   vanity('mvanity', 'toilet14', ['mb_vanity'], true),

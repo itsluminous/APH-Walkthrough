@@ -1,6 +1,7 @@
 // Measurements and room names drawn in the 3D view.
 // Whole room: walls, ceiling, openings and the big pieces. Close by: width, height and depth of every piece in view.
 import * as THREE from 'three';
+import { layerOn, layerOf } from '../data/layers.js';
 import { M } from './coords.js';
 import { fmt } from '../data/units.js';
 import { ELECTRICAL } from '../data/electrical.js';
@@ -27,7 +28,7 @@ export function makeNotes(scene, FLAT) {
     const keep = (id, room) => { const g = new THREE.Group(); at(room).add(g); big.set(id, [...(big.get(id) || []), g]); return g; };
     for (const o of FLAT.openings) for (const id of o.rooms) { if (id === 'outside') continue; const h = o.width / 2 - 2, a = o.axis === 'x' ? [o.x - h, o.y] : [o.x, o.y - h], b = o.axis === 'x' ? [o.x + h, o.y] : [o.x, o.y + h], t = o.sill + o.height - 7; dim(a, b, [0, 0], t > 100 ? 92 : t, o.width, keep(o.id, id)); }
     for (const it of FLAT.furniture) {
-      const flat = /^(counter|table)$/.test(it.type), show = it.layer === 'builtin' ? s.interior : it.layer === 'loose' && s.furniture; if (!show || it.w < 13 || it.d < 5 || (it.h < 7 && !flat) || /^(curtain|decor|rug|plant|sink|ac|art|archArt|wallPanel|decal)$/.test(it.type)) continue;
+      const flat = /^(counter|table)$/.test(it.type), show = it.layer !== 'structure' && layerOn(layerOf(it), s); if (!show || it.w < 13 || it.d < 5 || (it.h < 7 && !flat) || /^(curtain|decor|rug|plant|sink|ac|art|archArt|wallPanel|decal)$/.test(it.type)) continue;
       const g = keep(it.id, it.room), q = size(it), [a, b] = front(it, 2); dim(a, b, [0, 0], it.elevation + it.h * 0.5, q.w, g, { bg: TONE.W, h: 0.075 }); if (it.h < 7) continue; seg(g, V(...a, it.elevation), V(...a, it.elevation + it.h)); const l = sprite(fmt(q.h, unit), { bg: TONE.H, h: 0.075 }); l.position.copy(V(...a, it.elevation + it.h * 0.72)); g.add(l);
     }
   }
@@ -36,7 +37,7 @@ export function makeNotes(scene, FLAT) {
   // ---- things that can be measured up close
   const box = (x0, y0, z0, x1, y1, z1) => new THREE.Box3(V(x0, y0, z0), V(x1, y1, z1)), pad = (a, b, m) => (b - a < m ? [(a + b - m) / 2, (a + b + m) / 2] : [a, b]);
   const things = [
-    ...FLAT.furniture.filter((it) => it.id !== 'liv_decor').map((it) => { const [x0, y0, x1, y1] = it.bbox, X = pad(x0, x1, 1.2), Y = pad(y0, y1, 1.2), Z = pad(it.elevation, it.elevation + it.h, 1.6); return { kind: 'item', id: it.id, it, room: it.room, layer: it.layer, rect: it.bbox, box: box(X[0], Y[0], Z[0], X[1], Y[1], Z[1]), quiet: /^(wallPanel|decal|light)$/.test(it.type) }; }),
+    ...FLAT.furniture.filter((it) => it.id !== 'liv_decor').map((it) => { const [x0, y0, x1, y1] = it.bbox, X = pad(x0, x1, 1.2), Y = pad(y0, y1, 1.2), Z = pad(it.elevation, it.elevation + it.h, 1.6); return { kind: 'item', id: it.id, it, room: it.room, layer: layerOf(it), rect: it.bbox, box: box(X[0], Y[0], Z[0], X[1], Y[1], Z[1]), quiet: /^(wallPanel|decal|light)$/.test(it.type) }; }),
     ...FLAT.openings.map((o) => { const h = o.width / 2, r = o.axis === 'x' ? [o.x - h, o.y - 2.5, o.x + h, o.y + 2.5] : [o.x - 2.5, o.y - h, o.x + 2.5, o.y + h]; return { kind: 'opening', id: o.id, it: o, room: null, rooms: o.rooms, layer: 'structure', rect: r, box: box(r[0], r[1], o.sill, r[2], r[3], o.sill + o.height) }; }),
     ...ELECTRICAL.map((e) => { const h = e.w / 2, side = /[NS]/.test(e.facing), r = side ? [e.x - h, e.y - 1, e.x + h, e.y + 1] : [e.x - 1, e.y - h, e.x + 1, e.y + h]; return { kind: 'point', id: e.id, it: e, room: e.room, layer: e.layer, rect: r, box: box(r[0], r[1], e.z - e.h / 2, r[2], r[3], e.z + e.h / 2) }; }),
   ];
@@ -80,7 +81,7 @@ export function makeNotes(scene, FLAT) {
   }
   return {
     group, near, get shown() { return shown; }, setRoom(id) { here = id; for (const [k, g] of by) g.visible = k === id; },
-    update(s) { const k = [s.dimensions, s.unit, s.interior, s.furniture].join(); on = !!s.dimensions; if (k !== key) { key = k; if (unit !== s.unit) { for (const t of tex.values()) t.map.dispose(); tex.clear(); } unit = s.unit; build(s); if (!on) hide(); } if (s.labels && !nkey) { nkey = true; buildNames(); } names.visible = !!s.labels; },
+    update(s) { const k = [s.dimensions, s.unit, s.interior, s.furniture, s.proposed].join(); on = !!s.dimensions; if (k !== key) { key = k; if (unit !== s.unit) { for (const t of tex.values()) t.map.dispose(); tex.clear(); } unit = s.unit; build(s); if (!on) hide(); } if (s.labels && !nkey) { nkey = true; buildNames(); } names.visible = !!s.labels; },
   };
 }
 // text for the size card: { name, size, place, inside, source }

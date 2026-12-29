@@ -1,11 +1,12 @@
 // First-person walker: circle against rectangles, eased motion, mouse / touch / keys.
 import { M, yawFacing, headingFromYaw } from './coords.js';
+import { layerOn } from '../data/layers.js';
 const R = 9 * M, EYE = 1.55, LOW = 0.6, WALK = 1.55, RUN = 3.1;
 export class Player {
   constructor(cam, kit) { this.cam = cam; this.kit = kit; this.x = 0; this.z = 0; this.yaw = 0; this.pitch = 0; this.vx = 0; this.vz = 0; this.keys = new Set(); this.joy = [0, 0]; this.bob = 0; this.ty = 0; this.tp = 0; this.duck = false; this.eye = EYE; }
   place(px, py, lx, ly, pitch = -0.04) { this.x = px * M; this.z = py * M; this.yaw = this.ty = yawFacing(lx - px, ly - py); this.pitch = this.tp = pitch; this.vx = this.vz = 0; this.apply(); }
   look(dx, dy) { this.ty -= dx; this.tp = Math.max(-1.35, Math.min(1.35, this.tp - dy)); }
-  blocked(c) { const v = this.vis; if (c.layer === 'bare' && v.interior) return false; if (c.layer === 'builtin' && !v.interior) return false; if (c.layer === 'loose' && !v.furniture) return false; if (c.part && this.open[c.part] > 0.5) return false; return true; }
+  blocked(c) { if (!layerOn(c.layer, this.vis)) return false; if (c.part && this.open[c.part] > 0.5) return false; return true; }
   resolve(x, z) { for (let it = 0; it < 3; it++) for (const c of this.kit.colliders) { if (!this.blocked(c)) continue; const a = c.x0 * M, b = c.x1 * M, d = c.y0 * M, e = c.y1 * M, qx = Math.max(a, Math.min(b, x)), qz = Math.max(d, Math.min(e, z)); let dx = x - qx, dz = z - qz; const l = Math.hypot(dx, dz); if (l >= R) continue; if (l > 1e-5) { x = qx + dx / l * R; z = qz + dz / l * R; } else { const s = [[x - a, -1, 0], [b - x, 1, 0], [z - d, 0, -1], [e - z, 0, 1]].sort((p, q) => p[0] - q[0])[0]; x += s[1] * (s[0] + R); z += s[2] * (s[0] + R); } } return [x, z]; }
   update(dt) {
     const k = this.keys, has = (...a) => a.some((c) => k.has(c)); let f = (has('KeyW', 'ArrowUp') ? 1 : 0) - (has('KeyS', 'ArrowDown') ? 1 : 0) - this.joy[1], s = (has('KeyD') ? 1 : 0) - (has('KeyA') ? 1 : 0) + this.joy[0]; if (has('ArrowLeft')) this.ty += 1.9 * dt; if (has('ArrowRight')) this.ty -= 1.9 * dt;

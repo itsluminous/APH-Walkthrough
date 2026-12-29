@@ -1,6 +1,6 @@
 // Baked light file: gzip of [atlas RGB9E5 texels][vertex RGB9E5], read by both the page and the baker.
 import * as THREE from 'three';
-export const lightName = (night, interior, furniture) => `${night ? 'night' : 'day'}-${interior ? 1 : 0}${furniture ? 1 : 0}.lm`;
+export const lightName = (night, interior, furniture, proposed) => `${night ? 'night' : 'day'}-${interior ? 1 : 0}${furniture ? 1 : 0}${interior && proposed ? 'p' : ''}.lm`;
 export function encode9e5(r, g, b) { const m = Math.max(r, g, b, 1e-9), e = Math.max(-16, Math.floor(Math.log2(m))) + 1, d = 2 ** (e - 9), q = (v) => Math.min(511, Math.round(v / d)); return ((e + 15) << 27 | q(b) << 18 | q(g) << 9 | q(r)) >>> 0; }
 export function decode9e5(v, out, i) { const s = 2 ** ((v >>> 27) - 24); out[i] = (v & 511) * s; out[i + 1] = (v >>> 9 & 511) * s; out[i + 2] = (v >>> 18 & 511) * s; }
 export async function loadLight(url, kit) {

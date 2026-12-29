@@ -1,5 +1,5 @@
 <!doctype html><title>shots</title><style>html,body,#v{margin:0;width:100%;height:100%;overflow:hidden}</style><div id="v"></div><script type="module">
 import { Walkthrough } from '/src/engine/scene.js';
-const s = { night: false, interior: true, furniture: true, dimensions: false, labels: false, unit: 'ftin', ...JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{}') };
+const s = { night: false, interior: true, furniture: true, proposed: true, dimensions: false, labels: false, unit: 'ftin', ...JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{}') };
 const w = window.w = new Walkthrough(document.getElementById('v'), s, { error: (e) => console.error(e) }); await w.init(); w.active = false; window.ready = true;
 </script>

@@ -26,6 +26,7 @@ colours need `npm run bake` before pushing; the workflow does not bake the light
 | Open doors, cupboards, drawers | click or `E` | tap |
 | Duck to look under things | `X` | Duck |
 | Zoom | scroll, or pinch on a trackpad | pinch |
+| Proposed / Current design | `P` | Options |
 | Interior / Furniture / Dimensions / Labels / Night / Units | `I` `F` `T` `L` `N` `U` | Options |
 | Whole plan back in view | `0` | |
 | Floor plan | `M` | Plan |
@@ -45,7 +46,9 @@ On a laptop each button shows its shortcut letter in red.
   only place that converts it to 3D. South is `+Z`; any other choice mirrors the flat.
 - `src/engine/build/*` turns the data into geometry. The page and the light baker share it.
 - **Light is precomputed.** `npm run bake` path-traces the flat on the GPU in headless Chromium and writes
-  `public/assets/light/*.lm`, one file per combination of day/night, interior and furniture.
+  `public/assets/light/*.lm`, one file per combination of day/night, interior and furniture,
+  and with the interior on also per design (`p` = proposed). Pieces that differ carry `plan: 'current' | 'proposed'` in
+  `src/data/flat-furniture.js`; `src/data/layers.js` decides what shows.
   Direct sun, reflections and moving doors are live.
 - **After changing geometry or data, run `npm run bake`** (about 10 minutes), then `npm run build`. The page
   refuses light files that don't match the model.
