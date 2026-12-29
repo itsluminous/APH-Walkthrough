@@ -27,7 +27,7 @@ const walk = new Walkthrough($('view3d'), state, {
   room(id) { mini.setRoom(id); mat.setRoom(id); if (pickedRoom === 'dining' && id === 'living') return; pickedRoom = null; if ([...rooms.options].some((o) => o.value === id)) rooms.value = id; },
   pos: (x, y, h) => mini.setPlayer(x, y, h),
   prompt(t) { $('prompt').hidden = !t; if (t) document.querySelector('#prompt span').textContent = t; },
-  duck(on) { const b = $('duck'); b.setAttribute('aria-pressed', on); b.textContent = on ? 'Stand up' : 'Duck'; },
+  duck(on) { const b = $('duck'); b.setAttribute('aria-pressed', on); b.firstElementChild.textContent = on ? 'Stand up' : 'Duck'; },
   zoom(z) { const b = $('zoom'); b.hidden = z <= 1; b.firstElementChild.textContent = `${z.toFixed(1)}×`; },
   size(t) { const e = $('size'); e.hidden = !t; if (!t) return; const d = describe(t, state.unit), add = (tag, s) => { if (!s) return; const n = document.createElement(tag); n.textContent = s; e.append(n); }; e.replaceChildren(); add('b', d.name); add('strong', d.size); add('span', d.place); if (d.inside?.length) { add('small', 'Inside'); for (const l of d.inside) add('span', l); } add('em', d.source); },
   joy(at, v) { const j = $('joy'); j.hidden = !at; if (!at) return; body.classList.add('walked'); j.style.left = `${at[0]}px`; j.style.top = `${at[1]}px`; j.firstElementChild.style.transform = `translate(${v[0] * 38}px,${v[1] * 38}px)`; },
@@ -39,7 +39,7 @@ $('view2d').addEventListener('plan-item', (e) => { const w = workOf(e.detail.id)
 
 function sync() {
   const plan = state.view === '2d'; body.classList.toggle('plan', plan); body.classList.toggle('dims', state.dimensions); $('view2d').hidden = !plan; $('view3d').style.visibility = plan ? 'hidden' : ''; walk.hidden = plan; walk.active = started && !plan;
-  $('btn3d').setAttribute('aria-pressed', !plan); $('btn2d').setAttribute('aria-pressed', plan); $('btnUnits').textContent = UNIT_LABEL[state.unit];
+  $('btn3d').setAttribute('aria-pressed', !plan); $('btn2d').setAttribute('aria-pressed', plan); $('btnUnits').firstElementChild.textContent = UNIT_LABEL[state.unit];
   for (const b of document.querySelectorAll('[data-key]')) b.setAttribute('aria-pressed', !!state[b.dataset.key]);
   if (plan) { if (!has2d) { has2d = true; init2d($('view2d'), FLAT, state); } update2d(state); }
   body.classList.toggle('mats', state.materials); mat.open(state.materials); if (!state.materials) walk.mark?.(null);
@@ -65,6 +65,6 @@ for (const n of ['gesturestart', 'gesturechange']) document.addEventListener(n, 
 $('btnMenu').onclick = () => { const o = $('toggles').classList.toggle('open'); $('btnMenu').setAttribute('aria-expanded', o); };
 $('view3d').addEventListener('pointerdown', (e) => { $('toggles').classList.remove('open'); $('btnMenu').setAttribute('aria-expanded', false); if (started && e.pointerType === 'mouse' && !document.pointerLockElement) walk.dragStart = [e.clientX, e.clientY]; });
 $('view3d').addEventListener('dblclick', () => started && !document.pointerLockElement && lock());
-addEventListener('keydown', (e) => { if (!started || e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select,input')) return; const k = e.key.toLowerCase(), m = { i: 'interior', f: 'furniture', t: 'dimensions', l: 'labels', n: 'night', c: 'materials' }[k]; if (state.view === '2d' && k === 'f') return; if (m) toggle(m); else if (k === 'u') units(); else if (k === 'm') view(state.view === '2d' ? '3d' : '2d'); else if (k === 'h') help(); else if (k === 'escape' && state.view === '2d') view('3d'); });
+addEventListener('keydown', (e) => { if (!started || e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select,input')) return; const k = e.key.toLowerCase(), m = { i: 'interior', f: 'furniture', t: 'dimensions', l: 'labels', n: 'night', c: 'materials' }[k]; if (m) toggle(m); else if (k === 'u') units(); else if (k === 'm') view(state.view === '2d' ? '3d' : '2d'); else if (k === 'h') help(); else if (k === 'escape' && state.view === '2d') view('3d'); });
 
 walk.init().then(() => { $('load').hidden = true; $('go').hidden = false; $('enter').focus({ preventScroll: true }); sync(); }).catch((e) => { console.error(e); document.querySelector('#load p').textContent = 'The 3D view could not start in this browser. The floor plan still works.'; $('go').hidden = false; $('enter').hidden = true; $('enterEmpty').textContent = 'Open the floor plan'; $('enterEmpty').onclick = () => { started = true; body.classList.remove('start'); state.view = '2d'; walk.set = () => {}; sync(); }; });

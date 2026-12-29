@@ -27,6 +27,7 @@ colours need `npm run bake` before pushing; the workflow does not bake the light
 | Duck to look under things | `X` | Duck |
 | Zoom | scroll, or pinch on a trackpad | pinch |
 | Interior / Furniture / Dimensions / Labels / Night / Units | `I` `F` `T` `L` `N` `U` | Options |
+| Whole plan back in view | `0` | |
 | Floor plan | `M` | Plan |
 | What a piece is made of | `C`, then aim or click | Materials, then tap |
 
@@ -35,6 +36,8 @@ size appears (W width, H height, D depth), and a card describes whatever is in t
 
 With Interior off, what the builder supplies stays: bathroom basins and mirrors, the kitchen sink and the shower
 glass. The granite tops on steel brackets under those sinks are an assumption.
+
+On a laptop each button shows its shortcut letter in red.
 
 ## How the 3D works
 

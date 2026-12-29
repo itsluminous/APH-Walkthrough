@@ -903,7 +903,6 @@ function onKeyDown(e) {
     case '+': case '=': zoomAtScreenPoint(1.2, viewW / 2, viewH / 2); e.preventDefault(); break;
     case '-': case '_': zoomAtScreenPoint(1 / 1.2, viewW / 2, viewH / 2); e.preventDefault(); break;
     case '0': fitToScreen(); e.preventDefault(); break;
-    case 'f': case 'F': fitToScreen(); e.preventDefault(); break;
   }
 }
 
