@@ -748,7 +748,7 @@ function showTooltipFor(it, clientX, clientY) {
   const provColor = PROV_COLOR[it.provenance] || PROV_COLOR.derived;
   tip.innerHTML = `
     <div style="font-weight:600;margin-bottom:3px;">${it.name}</div>
-    <div>${fmtDims(it.w, it.d, it.h, currentState.unit)}</div>
+    <div>${fmtDims(it.dims?.w ?? it.w, it.dims?.d ?? it.d, it.dims?.h ?? it.h, currentState.unit)}</div>
     <div style="margin:3px 0;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${provColor};margin-right:5px;"></span>${it.provenance}</div>
     ${(workOf(it.id)?.parts || []).map(([p, f]) => `<div style="color:#cfcac3;">${p}: ${label(FINISHES[f])}</div>`).join('')}
   `;

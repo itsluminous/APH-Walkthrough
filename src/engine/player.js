@@ -1,19 +1,19 @@
 // First-person walker: circle against rectangles, eased motion, mouse / touch / keys.
 import { M, yawFacing, headingFromYaw } from './coords.js';
-const R = 9 * M, EYE = 1.55, WALK = 1.55, RUN = 3.1;
+const R = 9 * M, EYE = 1.55, LOW = 0.6, WALK = 1.55, RUN = 3.1;
 export class Player {
-  constructor(cam, kit) { this.cam = cam; this.kit = kit; this.x = 0; this.z = 0; this.yaw = 0; this.pitch = 0; this.vx = 0; this.vz = 0; this.keys = new Set(); this.joy = [0, 0]; this.bob = 0; this.ty = 0; this.tp = 0; }
+  constructor(cam, kit) { this.cam = cam; this.kit = kit; this.x = 0; this.z = 0; this.yaw = 0; this.pitch = 0; this.vx = 0; this.vz = 0; this.keys = new Set(); this.joy = [0, 0]; this.bob = 0; this.ty = 0; this.tp = 0; this.duck = false; this.eye = EYE; }
   place(px, py, lx, ly, pitch = -0.04) { this.x = px * M; this.z = py * M; this.yaw = this.ty = yawFacing(lx - px, ly - py); this.pitch = this.tp = pitch; this.vx = this.vz = 0; this.apply(); }
   look(dx, dy) { this.ty -= dx; this.tp = Math.max(-1.35, Math.min(1.35, this.tp - dy)); }
-  blocked(c) { const v = this.vis; if (c.layer === 'builtin' && !v.interior) return false; if (c.layer === 'loose' && !v.furniture) return false; if (c.part && this.open[c.part] > 0.5) return false; return true; }
+  blocked(c) { const v = this.vis; if (c.layer === 'bare' && v.interior) return false; if (c.layer === 'builtin' && !v.interior) return false; if (c.layer === 'loose' && !v.furniture) return false; if (c.part && this.open[c.part] > 0.5) return false; return true; }
   resolve(x, z) { for (let it = 0; it < 3; it++) for (const c of this.kit.colliders) { if (!this.blocked(c)) continue; const a = c.x0 * M, b = c.x1 * M, d = c.y0 * M, e = c.y1 * M, qx = Math.max(a, Math.min(b, x)), qz = Math.max(d, Math.min(e, z)); let dx = x - qx, dz = z - qz; const l = Math.hypot(dx, dz); if (l >= R) continue; if (l > 1e-5) { x = qx + dx / l * R; z = qz + dz / l * R; } else { const s = [[x - a, -1, 0], [b - x, 1, 0], [z - d, 0, -1], [e - z, 0, 1]].sort((p, q) => p[0] - q[0])[0]; x += s[1] * (s[0] + R); z += s[2] * (s[0] + R); } } return [x, z]; }
   update(dt) {
     const k = this.keys, has = (...a) => a.some((c) => k.has(c)); let f = (has('KeyW', 'ArrowUp') ? 1 : 0) - (has('KeyS', 'ArrowDown') ? 1 : 0) - this.joy[1], s = (has('KeyD') ? 1 : 0) - (has('KeyA') ? 1 : 0) + this.joy[0]; if (has('ArrowLeft')) this.ty += 1.9 * dt; if (has('ArrowRight')) this.ty -= 1.9 * dt;
     const l = Math.hypot(f, s); if (l > 1) { f /= l; s /= l; } const sp = has('ShiftLeft', 'ShiftRight') || Math.hypot(...this.joy) > 0.97 && this.joyRun ? RUN : WALK, sy = Math.sin(this.yaw), cy = Math.cos(this.yaw), tx = (-sy * f + cy * s) * sp, tz = (-cy * f - sy * s) * sp, e = 1 - Math.exp(-dt * 11);
     this.vx += (tx - this.vx) * e; this.vz += (tz - this.vz) * e; const g = 1 - Math.exp(-dt * 28); this.yaw += (this.ty - this.yaw) * g; this.pitch += (this.tp - this.pitch) * g;
     const n = Math.max(1, Math.ceil(Math.hypot(this.vx, this.vz) * dt / (R * 0.5))); for (let i = 0; i < n; i++) { const ox = this.x, oz = this.z;[this.x, this.z] = this.resolve(ox + this.vx * dt / n, oz + this.vz * dt / n); if (i === n - 1 && dt > 0) { const ax = (this.x - ox) * n / dt, az = (this.z - oz) * n / dt; if (Math.hypot(ax, az) < Math.hypot(this.vx, this.vz)) { this.vx = ax; this.vz = az; } } }
-    this.moving = Math.hypot(this.vx, this.vz) > 0.05; this.bob += Math.hypot(this.vx, this.vz) * dt; this.apply();
+    this.eye += ((this.duck ? LOW : EYE) - this.eye) * (1 - Math.exp(-dt * 12)); this.moving = Math.hypot(this.vx, this.vz) > 0.05; this.bob += Math.hypot(this.vx, this.vz) * dt; this.apply();
   }
-  apply() { this.cam.position.set(this.x, EYE + (this.moving ? Math.sin(this.bob * 4.6) * 0.006 : 0), this.z); this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ'); }
+  apply() { this.cam.position.set(this.x, this.eye + (this.moving ? Math.sin(this.bob * 4.6) * 0.006 : 0), this.z); this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ'); }
   get plan() { return [this.x / M, this.z / M, headingFromYaw(this.yaw)]; }
 }

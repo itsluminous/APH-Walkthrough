@@ -32,7 +32,7 @@ export class Materials {
       const maps = THREE.ShaderChunk.lights_fragment_maps.replace('iblIrradiance += getIBLIrradiance( geometryNormal );', '')
         + `\n#ifdef VX_LIGHT\n irradiance += vLight;\n#endif
 #ifdef PLANAR
- if(uReflOn>.5 && geometryNormal.y*0.+1.>0.){ vec2 q=gl_FragCoord.xy/uRes; float dist=length(vViewPosition); vec3 r0=textureLod(uRefl,q,1.2+material.roughness*4.).rgb; vec3 r1=textureLod(uRefl,q,2.6+material.roughness*4.).rgb; radiance=mix(r0,r1,.45)*uPlanar; }
+ if(uReflOn>.5 && geometryNormal.y*0.+1.>0.){ vec2 q=gl_FragCoord.xy/uRes; q.x=1.-q.x; float dist=length(vViewPosition); vec3 r0=textureLod(uRefl,q,1.2+material.roughness*4.).rgb; vec3 r1=textureLod(uRefl,q,2.6+material.roughness*4.).rgb; radiance=mix(r0,r1,.45)*uPlanar; }
 #endif
 #ifndef PLANAR
  radiance*=mix(1.,clamp(dot(irradiance,vec3(.333))*.6,.25,1.),.6);

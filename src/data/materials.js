@@ -20,12 +20,13 @@ export const FINISHES = {
   cut:    { code: '', name: 'Cut handle', kind: 'Slot cut in the shutter, no hardware' },
   ext:    { code: '', name: '5 mm shutter extension', kind: 'Finger pull, no hardware' },
   lock:   { code: '', name: 'Shutter locks', kind: 'Hardware', pal: 'black' },
+  clamp:  { code: '', name: 'Matte grey', kind: 'Hinges and clamps, confirmed by the interior team', pal: 'clamp' },
   clear:  { code: '', name: 'Clear glass', kind: 'Glass', pal: 'glass' },
   tinted: { code: '', name: 'Black tinted glass, black profile', kind: 'Profile shutter', pal: 'smoke' },
   mirror: { code: '', name: 'Plain mirror', kind: 'Mirror', pal: 'mirror' },
   led:    { code: '', name: 'Profile light', kind: 'LED', pal: 'led' },
   spot:   { code: '', name: 'Spot light', kind: 'LED', pal: 'led' },
-  post:   { code: '', name: 'Metal leg with clamp', kind: 'Metal', pal: 'black' },
+  post:   { code: '', name: 'Metal leg', kind: 'Metal', pal: 'black' },
   paper:  { code: '', name: 'Not selected yet', kind: 'Wallpaper, pattern shown is from the 3D views', pal: 'wallpaper', status: 'open' },
   paint:  { code: '', name: 'Texture paint', kind: 'By owner', pal: 'terracotta', status: 'client' },
   blind:  { code: '', name: 'Printed blind', kind: 'By owner', pal: 'blind', status: 'client' },
@@ -34,33 +35,33 @@ export const FINISHES = {
 };
 
 const W = (id, room, name, items, parts) => ({ id, room, name, items, parts });
-const wardrobe = (id, room, name, items) => W(id, room, name, items, [['Lower band, end panel and plinth', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob'], ['Locks', 'lock']]);
+const wardrobe = (id, room, name, items) => W(id, room, name, items, [['Lower band, end panel and plinth', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob'], ['Locks', 'lock'], ['Clamps', 'clamp']]);
 const dresser = (id, room, items) => W(id, room, 'Dresser and mirror', items, [['Drawer unit', 'teak'], ['Mirror frame', 'zm'], ['Mirror', 'mirror'], ['Inside', 'linenB'], ['Handles', 'cut']]);
-const vanity = (id, room, items, open) => W(id, room, 'Vanity', items, [[open ? 'Top band and open shelf' : 'Top band', 'teak'], ['Shutters', 'hgl'], ['Inside', 'white'], ['Handles', 'cut']]);
+const vanity = (id, room, items, open) => W(id, room, 'Vanity', items, [[open ? 'Top band and open shelf' : 'Top band', 'teak'], ['Shutters', 'hgl'], ['Inside', 'white'], ['Handles', 'cut'], ['Clamps', 'clamp']]);
 
 export const WORKS = [
-  W('foyer', 'foyer', 'Shoe rack, bench and tall unit', ['foy_bench', 'foy_shoerack', 'foy_tallunit'], [['Wood parts', 'teak'], ['Light shutters', 'hgl'], ['Inside', 'white'], ['Seat', 'ibiza'], ['Handles', 'cut']]),
+  W('foyer', 'foyer', 'Shoe rack, bench and tall unit', ['foy_bench', 'foy_shoerack', 'foy_tallunit'], [['Wood parts', 'teak'], ['Light shutters', 'hgl'], ['Inside', 'white'], ['Seat', 'ibiza'], ['Handles', 'cut'], ['Clamps', 'clamp']]),
   W('foyerpaint', 'foyer', 'Wall texture', ['foy_texturepaint'], [['Wall', 'paint']]),
   W('ceiling_f', 'foyer', 'False ceiling', [], [['Ceiling', 'plaster']]),
-  W('tv', 'living', 'TV unit and shelves', ['liv_tvconsole', 'liv_displaycolumn', 'liv_shelf_upper', 'liv_shelf_lower'], [['Top, column and shelves', 'teak'], ['Console fronts', 'coffee'], ['Inside', 'linenB'], ['Column door', 'clear'], ['Column light', 'led'], ['Handles', 'cut']]),
+  W('tv', 'living', 'TV unit and shelves', ['liv_tvconsole', 'liv_displaycolumn', 'liv_shelf_upper', 'liv_shelf_lower'], [['Top, column and shelves', 'teak'], ['Console fronts', 'coffee'], ['Inside', 'linenB'], ['Column door', 'clear'], ['Column light', 'led'], ['Clamps', 'clamp'], ['Handles', 'cut']]),
   W('tvwall', 'living', 'TV wall', ['liv_tvwallpaper'], [['Wallpaper', 'paper']]),
-  W('pooja', 'living', 'Pooja unit', ['liv_pooja', 'liv_stool_outer'], [['Frame, crown and stool', 'teak'], ['Drawer and shutters', 'hgl'], ['Inside', 'white'], ['Lights', 'spot'], ['Handles', 'cut'], ['Blind', 'blind']]),
-  W('breakfast', 'living', 'Breakfast counter', ['din_breakfast_top', 'din_breakfast_post'], [['Top', 'galaxy'], ['Support', 'post']]),
+  W('pooja', 'living', 'Pooja unit', ['liv_pooja', 'liv_stool_outer'], [['Frame, crown and sit-out bench', 'teak'], ['Drawer and shutters', 'hgl'], ['Inside', 'white'], ['Lights', 'spot'], ['Handles', 'cut'], ['Blind', 'blind'], ['Clamps', 'clamp']]),
+  W('breakfast', 'living', 'Breakfast counter', ['din_breakfast_top', 'din_breakfast_post'], [['Top', 'galaxy'], ['Leg', 'post'], ['Clamps', 'clamp']]),
   W('arch', 'living', 'Arch wall', ['liv_archwall'], [['Wall', 'paint']]),
   W('ceiling_l', 'living', 'False ceiling', [], [['Ceiling', 'plaster']]),
-  W('kbase', 'kitchen', 'Base cabinets and tall unit', ['kit_base_left', 'kit_drawers_hob', 'kit_base_right', 'kit_sink_base', 'kit_base_fridgewall', 'kit_tallunit'], [['Shutters and drawers', 'mr856'], ['Inside', 'white'], ['Handles', 'gprof']]),
-  W('kover', 'kitchen', 'Overhead cabinets', ['kit_overhead_left', 'kit_overhead_right', 'kit_overhead_fridgewall'], [['Shutters', 'mr887'], ['Glass shutters', 'tinted'], ['Inside', 'white'], ['Handles', 'ext']]),
+  W('kbase', 'kitchen', 'Base cabinets and tall unit', ['kit_base_left', 'kit_drawers_hob', 'kit_base_right', 'kit_sink_base', 'kit_base_fridgewall', 'kit_tallunit'], [['Shutters and drawers', 'mr856'], ['Inside', 'white'], ['Handles', 'gprof'], ['Clamps', 'clamp']]),
+  W('kover', 'kitchen', 'Overhead cabinets', ['kit_overhead_left', 'kit_overhead_right', 'kit_overhead_fridgewall'], [['Shutters', 'mr887'], ['Glass shutters', 'tinted'], ['Inside', 'white'], ['Handles', 'ext'], ['Clamps', 'clamp']]),
   W('kshelf', 'kitchen', 'Open shelves', ['kit_shelfbox_left', 'kit_shelfbox_right'], [['Shelves', 'teak']]),
-  W('kloft', 'kitchen', 'Lofts', ['kit_loft_hob', 'kit_loft_fridgewall'], [['Shutters', 'mr887'], ['Inside', 'white'], ['Handles', 'knob']]),
+  W('kloft', 'kitchen', 'Lofts', ['kit_loft_hob', 'kit_loft_fridgewall'], [['Shutters', 'mr887'], ['Inside', 'white'], ['Handles', 'knob'], ['Clamps', 'clamp']]),
   W('kcounter', 'kitchen', 'Counter', ['kit_counter_hob', 'kit_counter_sink', 'kit_counter_fridgewall'], [['Top', 'granite']]),
   W('kdado', 'kitchen', 'Wall tiles', ['kit_dado_hob', 'kit_dado_sink'], [['Tiles', 'tiles']]),
-  W('ubase', 'utility', 'Sink cabinet', ['utl_sinkbase', 'utl_counter'], [['Shutters', 'mr887'], ['Counter', 'galaxy'], ['Inside', 'white'], ['Handles', 'knob']]),
+  W('ubase', 'utility', 'Sink cabinet', ['utl_sinkbase', 'utl_counter'], [['Shutters', 'mr887'], ['Counter', 'galaxy'], ['Inside', 'white'], ['Handles', 'knob'], ['Clamps', 'clamp']]),
   W('uwm', 'utility', 'Washing machine box', ['utl_wm_platform'], [['Lid and sides', 'teak']]),
-  W('uwall', 'utility', 'Wall cabinet', ['utl_wallcab_end'], [['Shutters', 'mr887'], ['Inside', 'white'], ['Handles', 'ext']]),
+  W('uwall', 'utility', 'Wall cabinet', ['utl_wallcab_end'], [['Shutters', 'mr887'], ['Inside', 'white'], ['Handles', 'ext'], ['Clamps', 'clamp']]),
   wardrobe('mwardrobe', 'master', 'Wardrobe and loft', ['mas_wardrobe', 'mas_return', 'mas_loft', 'mas_return_loft']), dresser('mdresser', 'master', ['mas_dresser', 'mas_mirror']),
   vanity('mvanity', 'toilet14', ['mb_vanity'], true),
-  W('kwardrobe', 'kids', 'Wardrobe and loft', ['kid_wardrobe', 'kid_loft'], [['Lower band and plinth', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob']]),
-  W('kstudy', 'kids', 'Study table and overhead', ['kid_nook_table', 'kid_overhead', 'kid_nook_backlight'], [['Table and open shelf', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenB'], ['Light', 'led'], ['Overhead handles', 'ext']]),
+  W('kwardrobe', 'kids', 'Wardrobe and loft', ['kid_wardrobe', 'kid_loft'], [['Lower band and plinth', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenG'], ['Wardrobe handles', 'bar12'], ['Loft handles', 'knob'], ['Clamps', 'clamp']]),
+  W('kstudy', 'kids', 'Study table and overhead', ['kid_nook_table', 'kid_overhead', 'kid_nook_backlight'], [['Table and open shelf', 'teak'], ['Shutters', 'hgl'], ['Inside', 'linenB'], ['Light', 'led'], ['Overhead handles', 'ext'], ['Clamps', 'clamp']]),
   wardrobe('gwardrobe', 'gbd', 'Wardrobe and loft', ['gbd_wardrobe', 'gbd_return', 'gbd_loft', 'gbd_return_loft']), dresser('gdresser', 'gbd', ['gbd_dresser', 'gbd_mirror']),
   vanity('gvanity', 'toilet9', ['gb_vanity'], true),
   vanity('cvanity', 'toilet11', ['cb_vanity'], false),

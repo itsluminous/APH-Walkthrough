@@ -5,6 +5,7 @@ import { createMinimap } from './data/minimap.js';
 import { UNITS, UNIT_LABEL } from './data/units.js';
 import { Walkthrough } from './engine/scene.js';
 import { ROOM_LIST } from './engine/views.js';
+import { describe } from './engine/notes.js';
 import { createMaterialsPanel } from './ui/materials-panel.js';
 import { workOf } from './data/materials.js';
 
@@ -26,6 +27,9 @@ const walk = new Walkthrough($('view3d'), state, {
   room(id) { mini.setRoom(id); mat.setRoom(id); if (pickedRoom === 'dining' && id === 'living') return; pickedRoom = null; if ([...rooms.options].some((o) => o.value === id)) rooms.value = id; },
   pos: (x, y, h) => mini.setPlayer(x, y, h),
   prompt(t) { $('prompt').hidden = !t; if (t) document.querySelector('#prompt span').textContent = t; },
+  duck(on) { const b = $('duck'); b.setAttribute('aria-pressed', on); b.textContent = on ? 'Stand up' : 'Duck'; },
+  zoom(z) { const b = $('zoom'); b.hidden = z <= 1; b.firstElementChild.textContent = `${z.toFixed(1)}×`; },
+  size(t) { const e = $('size'); e.hidden = !t; if (!t) return; const d = describe(t, state.unit), add = (tag, s) => { if (!s) return; const n = document.createElement(tag); n.textContent = s; e.append(n); }; e.replaceChildren(); add('b', d.name); add('strong', d.size); add('span', d.place); if (d.inside?.length) { add('small', 'Inside'); for (const l of d.inside) add('span', l); } add('em', d.source); },
   joy(at, v) { const j = $('joy'); j.hidden = !at; if (!at) return; body.classList.add('walked'); j.style.left = `${at[0]}px`; j.style.top = `${at[1]}px`; j.firstElementChild.style.transform = `translate(${v[0] * 38}px,${v[1] * 38}px)`; },
   error: (m) => toast(m, 12000),
 });
@@ -55,6 +59,9 @@ for (const b of document.querySelectorAll('[data-key]')) b.onclick = () => { tog
 const closeMenu = () => { $('toggles').classList.remove('open'); $('btnMenu').setAttribute('aria-expanded', false); }; for (const id of ['btnMat', 'rooms', 'btn2d', 'btn3d']) $(id).addEventListener('click', closeMenu);
 $('btnUnits').onclick = units; function units() { state.unit = UNITS[(UNITS.indexOf(state.unit) + 1) % UNITS.length]; sync(); }
 $('btnHelp').onclick = help; function help() { unlock(); started = false; body.classList.add('start'); $('enter').textContent = 'Continue'; $('enterEmpty').hidden = true; sync(); }
+$('duck').onclick = () => { walk.setDuck(!walk.player.duck); $('duck').blur(); };
+$('zoom').onclick = () => { walk.setZoom(1); $('zoom').blur(); };
+for (const n of ['gesturestart', 'gesturechange']) document.addEventListener(n, (e) => e.preventDefault()); // iPhone page zoom would fight the pinch
 $('btnMenu').onclick = () => { const o = $('toggles').classList.toggle('open'); $('btnMenu').setAttribute('aria-expanded', o); };
 $('view3d').addEventListener('pointerdown', (e) => { $('toggles').classList.remove('open'); $('btnMenu').setAttribute('aria-expanded', false); if (started && e.pointerType === 'mouse' && !document.pointerLockElement) walk.dragStart = [e.clientX, e.clientY]; });
 $('view3d').addEventListener('dblclick', () => started && !document.pointerLockElement && lock());

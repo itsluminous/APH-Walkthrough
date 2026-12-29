@@ -1,9 +1,10 @@
 // Builder's shell: walls, floors, ceilings, openings, doors, windows, railings, pipes, plates,
 // plus the interior designer's false ceiling. All from flat-data.js; nothing positioned by eye
-// except small fixtures (switch plates, pipes), which the drawings do not dimension.
+// except pipes and drains, which the drawings do not dimension.
 import * as THREE from 'three';
 import { M } from '../coords.js';
 import { V } from './kit.js';
+import { ELECTRICAL } from '../../data/electrical.js';
 
 const FLOOR = { master: 'floorWood', toilet9: 'bathTile', toilet11: 'bathTile', toilet14: 'bathTile', utility: 'stoneTile', balcony15: 'stoneTile', balcony3: 'stoneTile' };
 const WALL = { living: 'wallCream', foyer: 'wallCream', passage: 'wallCream', toilet9: 'marbleTile', toilet11: 'marbleTile', toilet14: 'marbleTile' };
@@ -227,17 +228,33 @@ function ceilingLamps(k, FLAT, H) {
   k.layer = 'structure';
 }
 
-// ---- switch plates, pipes, vents: small builder fixtures (positions by eye from the photos/renders)
+// ---- switches, sockets and outlets, module by module (see data/electrical.js)
+function electrics(k) {
+  const P = 0.984, flat = { skip: 'K', r: 0.05, seg: 99 };
+  for (const e of ELECTRICAL) {
+    k.room = e.room; k.layer = e.layer; const F = k.frame(e.x, e.y, e.facing), { z, w, h } = e, dot = (u, y, r, m = 'black', d = -0.43) => F.cyl(m, u, y, d, r, 0.06, 'z', { seg: 10 });
+    if (e.round) { F.cyl('plate', 0, z, -0.2, 1.5, 0.4, 'z', { seg: 24 }); F.cyl('plateDark', 0, z, -0.41, 0.35, 0.04, 'z', { seg: 12 }); continue; }
+    F.box('plateDark', -w / 2 - 0.07, w / 2 + 0.07, z - h / 2 - 0.07, z + h / 2 + 0.07, -0.08, 0, { skip: 'K', r: 0, seg: 99 });
+    F.box('plate', -w / 2, w / 2, z - h / 2, z + h / 2, e.board ? -0.6 : -0.32, 0, { skip: 'K', r: 0.1, seg: 99 });
+    if (e.board) { F.box('plate', -w / 2 + 0.8, w / 2 - 0.8, z - h / 2 + 0.8, z + h / 2 - 0.8, -0.85, -0.6, flat); F.box('plateDark', w / 2 - 2.2, w / 2 - 1.5, z - 0.9, z + 0.9, -0.95, -0.85, flat); continue; }
+    let u = -e.mods.reduce((s, c) => s + (/[Skg]/.test(c) ? 2 : 1), 0) * P / 2;
+    for (const c of e.mods) {
+      const n = (/[Skg]/.test(c) ? 2 : 1) * P, a = u + 0.05, b = u + n - 0.05, m = u + n / 2; u += n;
+      F.box('plate', a, b, z - 0.95, z + 0.95, c === 's' ? -0.5 : -0.4, -0.32, flat);
+      if (c === 's') F.box('plateDark', a + 0.12, b - 0.12, z - 0.02, z + 0.02, -0.51, -0.5, { skip: 'K', r: 0, seg: 99 });
+      else if (c === 'S') { dot(m, z + 0.42, 0.19); dot(m - 0.42, z - 0.36, 0.14); dot(m + 0.42, z - 0.36, 0.14); } // three round pins
+      else if (c === 'k' || c === 'd') { F.cyl('plate', m, z, -0.6, c === 'k' ? 0.72 : 0.4, 0.4, 'z', { seg: 18 }); F.box('plateDark', m - 0.05, m + 0.05, z + 0.1, z + (c === 'k' ? 0.62 : 0.36), -0.83, -0.8, { r: 0, seg: 99 }); }
+      else if (c === 't') { F.cyl('steel', m, z, -0.5, 0.3, 0.2, 'z', { seg: 12 }); dot(m, z, 0.12, 'black', -0.6); }
+      else if (c === 'n') F.box('black', m - 0.27, m + 0.27, z - 0.2, z + 0.25, -0.42, -0.4, { r: 0, seg: 99 });
+      else if (c === 'g') for (let i = -2; i <= 2; i++) F.box('black', a + 0.25, b - 0.25, z + i * 0.3 - 0.05, z + i * 0.3 + 0.05, -0.42, -0.4, { r: 0, seg: 99 });
+    }
+  }
+  k.layer = 'structure';
+}
+// ---- pipes, vents, drains: small builder fixtures (positions by eye from the photos/renders)
 function fixtures(k, H) {
   k.layer = 'structure';
-  const plate = (room, x, y, f, z, w = 3.4, h = 3.4, m = 'plate') => { k.room = room; const F = k.frame(x, y, f); F.box(m, -w / 2, w / 2, z - h / 2, z + h / 2, -0.35, 0, { skip: 'K', r: 0.12 }); const n = Math.max(1, Math.round(w / 2.2)); for (let i = 0; i < n; i++) F.box(m, -w / 2 + 0.4 + i * (w - 0.8) / n + 0.08, -w / 2 + 0.4 + (i + 1) * (w - 0.8) / n - 0.08, z - h / 2 + 0.6, z + h / 2 - 0.6, -0.48, -0.35, { skip: 'K', r: 0.05 }); };
-  plate('foyer', 431, 192, 'W', 46);
-  plate('living', 258, 153, 'S', 46, 7); plate('living', 75, 284, 'E', 46); plate('living', 318, 349.3, 'N', 14, 5); plate('living', 118, 289.5, 'N', 58, 8);
-  plate('kitchen', 431, 330, 'W', 46, 7); plate('kitchen', 397, 217.8, 'S', 46, 7); plate('kitchen', 369.5, 347.9, 'N', 47);
-  plate('utility', 431, 397, 'W', 42, 6); plate('gbd', 206, 147, 'N', 46, 7); plate('gbd', 75, 140, 'E', 30, 7); plate('gbd', 120, 147, 'N', 24, 7);
-  plate('kids', 173.5, 346, 'W', 44); plate('kids', 100, 420.7, 'N', 24, 7); plate('kids', 100, 295.5, 'S', 24, 7);
-  plate('master', 174, 426.7, 'S', 46, 7); plate('master', 182, 564.7, 'N', 26, 7); plate('master', 88, 564.7, 'N', 26, 7);
-  plate('toilet9', 262, 81, 'S', 46); plate('toilet11', 227, 394, 'E', 46); plate('toilet14', 244, 492.7, 'N', 46); plate('passage', 179.5, 340.5, 'E', 46);
+  electrics(k);
   // orange fire line just under the slab, yellow gas line
   const pipe = (room, mat, r, pts) => { k.room = room; world(k).tube(mat, pts.map(([x, y, z]) => [x, z, -y]), r, { tension: 0.02, n: pts.length * 16 }); };
   pipe('foyer', 'fireOrange', 0.6, [[429, 155, 112.4], [429, 210, 112.4]]);

@@ -24,9 +24,17 @@ colours need `npm run bake` before pushing; the workflow does not bake the light
 | Walk | `W A S D`, arrows; `Shift` to hurry | drag with the left thumb |
 | Look | mouse (or click and drag) | drag with the right thumb |
 | Open doors, cupboards, drawers | click or `E` | tap |
+| Duck to look under things | `X` | Duck |
+| Zoom | scroll, or pinch on a trackpad | pinch |
 | Interior / Furniture / Dimensions / Labels / Night / Units | `I` `F` `T` `L` `N` `U` | Options |
 | Floor plan | `M` | Plan |
 | What a piece is made of | `C`, then aim or click | Materials, then tap |
+
+With Dimensions on, the room, its openings and the big pieces are labelled. Within about 5 ft of a piece every
+size appears (W width, H height, D depth), and a card describes whatever is in the middle of the view.
+
+With Interior off, what the builder supplies stays: bathroom basins and mirrors, the kitchen sink and the shower
+glass. The granite tops on steel brackets under those sinks are an assumption.
 
 ## How the 3D works
 
@@ -50,6 +58,7 @@ the owner (`client`), or needing confirmation (`check`). Colours are matched by 
 
 The utility leaves out the hanging broom unit and the cupboard opposite the utility door, at the owner's request.
 `npm run check` fails if either comes back.
+Hinges and clamps are matte grey, as the interior team confirmed after the drawings were made.
 
 ## Data provenance — read this before trusting a number
 
@@ -91,6 +100,7 @@ The schema and every logged conflict between the architect plan and the designer
 | `src/main.js`, `index.html`, `src/ui/app.css` | Interface and saved settings |
 | `src/data/flat-data.js` | Rooms, walls, openings: source of truth |
 | `src/data/flat-furniture.js` | Every furniture and joinery item with its printed dimensions |
+| `src/data/electrical.js` | Every switch, socket and electric point; `reference` marks those the designer does not draw |
 | `src/data/materials.js` | Chosen laminates, granite, handles and fabric, and which piece uses what |
 | `src/ui/materials-panel.js` | The Materials panel |
 | `src/data/plan2d.js`, `minimap.js`, `units.js` | 2D plan, minimap, unit formatting |

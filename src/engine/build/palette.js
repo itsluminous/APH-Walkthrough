@@ -31,6 +31,7 @@ export const PALETTE = {
   gold:        { color: 0xc79a48, rough: 0.32, metal: 0.9, albedo: 0x8f6d32 },
   steel:       { color: 0xc4c7ca, rough: 0.28, metal: 0.9, albedo: 0x9b9da0 },
   darkSteel:   { color: 0x6d7177, rough: 0.36, metal: 0.75, albedo: 0x55585c },
+  clamp:       { color: 0x8a8c8e, rough: 0.62 },                    // matte grey hinges and clamps, confirmed by the interior team
   black:       { color: 0x171717, rough: 0.4 },
   blackGlass:  { color: 0x08090a, rough: 0.06 },
   smoke:       { color: 0x141516, rough: 0.07, opacity: 0.62, glass: true },      // black tinted glass

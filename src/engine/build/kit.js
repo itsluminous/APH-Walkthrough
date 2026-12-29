@@ -137,7 +137,7 @@ export class Frame {
     const p = V(0, 0, 0), n = V(0, 0, 0);
     for (let i = 0; i < P.count; i++) {
       p.fromBufferAttribute(P, i).multiplyScalar(M).applyMatrix4(this.m); n.fromBufferAttribute(N, i).applyMatrix3(this.nm).normalize();
-      this.k.vert(b, p, n, U ? [U.getX(i) * us, U.getY(i) * us] : [0, 0], o);
+      this.k.vert(b, p, n, U ? [U.getX(i) * us, U.getY(i) * us] : [0, 0], o.innerF && N.getZ(i) < -0.5 ? { ...o, inner: true } : o);
     }
     for (let i = 0; i < g.index.count; i++) b.idx.push(base + g.index.getX(i));
     g.dispose();
