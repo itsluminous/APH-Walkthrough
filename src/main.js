@@ -29,6 +29,7 @@ const walk = new Walkthrough($('view3d'), state, {
   pos: (x, y, h) => mini.setPlayer(x, y, h),
   prompt(t) { $('prompt').hidden = !t; if (t) document.querySelector('#prompt span').textContent = t; },
   duck(on) { const b = $('duck'); b.setAttribute('aria-pressed', on); b.firstElementChild.textContent = on ? 'Stand up' : 'Duck'; },
+  fly(on) { const b = $('fly'); b.setAttribute('aria-pressed', on); b.innerHTML = on ? 'Land<span class="kb"> (<b class="k">Y</b>)</span>' : 'Fl<b class="k">y</b>'; body.classList.toggle('flying', on); },
   zoom(z) { const b = $('zoom'); b.hidden = z <= 1; b.firstElementChild.textContent = `${z.toFixed(1)}×`; },
   size(t) { const e = $('size'); e.hidden = !t; if (!t) return; const d = describe(t, state.unit), add = (tag, s) => { if (!s) return; const n = document.createElement(tag); n.textContent = s; e.append(n); }; e.replaceChildren(); add('b', d.name); add('strong', d.size); add('span', d.place); if (d.inside?.length) { add('small', 'Inside'); for (const l of d.inside) add('span', l); } add('em', d.source); },
   joy(at, v) { const j = $('joy'); j.hidden = !at; if (!at) return; body.classList.add('walked'); j.style.left = `${at[0]}px`; j.style.top = `${at[1]}px`; j.firstElementChild.style.transform = `translate(${v[0] * 38}px,${v[1] * 38}px)`; },
@@ -65,6 +66,7 @@ const closeMenu = () => { $('toggles').classList.remove('open'); $('btnMenu').se
 $('btnUnits').onclick = units; function units() { state.unit = UNITS[(UNITS.indexOf(state.unit) + 1) % UNITS.length]; sync(); }
 $('btnHelp').onclick = help; function help() { unlock(); started = false; body.classList.add('start'); $('enter').textContent = 'Continue'; $('enterEmpty').hidden = true; sync(); }
 $('duck').onclick = () => { walk.setDuck(!walk.player.duck); $('duck').blur(); };
+$('fly').onclick = () => { walk.setFly(!walk.player.fly || !!walk.player.down); $('fly').blur(); };
 $('zoom').onclick = () => { walk.setZoom(1); $('zoom').blur(); };
 for (const n of ['gesturestart', 'gesturechange']) document.addEventListener(n, (e) => e.preventDefault()); // iPhone page zoom would fight the pinch
 $('btnMenu').onclick = () => { const o = $('toggles').classList.toggle('open'); $('btnMenu').setAttribute('aria-expanded', o); };
