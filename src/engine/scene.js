@@ -40,6 +40,10 @@ export class Walkthrough {
     }
     // solid roof that only the sun sees, so no light leaks along the ceiling line
     const roof = new THREE.Mesh(new THREE.BoxGeometry(440 * M, 0.3, 574 * M), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide })); roof.position.set(220 * M, (H + 0.1) * M + 0.15, 287 * M); roof.castShadow = true; this.scene.add(roof); this.roof = roof;
+    // the same for outer walls: their drawn face is paper thin, and the sun would slip past it along the corners
+    for (const w of FLAT.walls) { if (!w.exterior || w.rooms.some((r) => /^balcony/.test(r))) continue; const v = w.exteriorFace === 'W' || w.exteriorFace === 'E', lo = v ? 'y0' : 'x0', hi = v ? 'y1' : 'x1'; let segs = [[w[lo], w[hi]]];
+      for (const o of FLAT.openings) { if ((o.axis === 'y') !== v) continue; const c = v ? o.x : o.y, a = (v ? o.y : o.x) - o.width / 2 - 1, b = a + o.width + 2; if (c < (v ? w.x0 : w.y0) - 1 || c > (v ? w.x1 : w.y1) + 1) continue; segs = segs.flatMap(([s, e]) => (b <= s || a >= e ? [[s, e]] : [[s, a], [b, e]].filter(([p, q]) => q - p > 0.5))); }
+      for (const [s, e] of segs) { const q = { ...w, [lo]: s, [hi]: e }, m = new THREE.Mesh(new THREE.BoxGeometry((q.x1 - q.x0) * M, H * M, (q.y1 - q.y0) * M), roof.material); m.position.set((q.x0 + q.x1) / 2 * M, H * M / 2, (q.y0 + q.y1) / 2 * M); m.castShadow = true; this.scene.add(m); } }
     // invisible boxes for clicking on doors and shutters
     this.hit = k.proxies.map((p) => { const m = new THREE.Mesh(new THREE.BoxGeometry(...p.size.map((s) => Math.max(s, 0.03)))); m.userData = { part: p.part, base: p.m }; m.matrixAutoUpdate = false; return m; }); this.ray = new THREE.Raycaster(); this.ray.far = this.reach; this.wallHit = this.meshes.filter((m) => m.userData.kind === 'lm' && !m.material.transparent);
     // boxes for asking what a piece of interior work is made of, and an outline for the chosen one

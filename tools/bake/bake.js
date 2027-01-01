@@ -50,9 +50,11 @@ async function trace(P, N, occl, v, spp) {
   for (let i = 0; i < spp; i++) { m.uniforms.frame.value = i; m.uniforms.prev.value = a.texture; b.scissorTest = true; const rows = 64; for (let y = 0; y < H; y += rows) { b.scissor.set(0, y, W, Math.min(rows, H - y)); renderer.setRenderTarget(b); renderer.render(scn, cam); } [a, b] = [b, a]; if (i % 8 === 7) { renderer.readRenderTargetPixels(a, 0, 0, 1, 1, out); await new Promise((r) => setTimeout(r)); } }
   renderer.readRenderTargetPixels(a, 0, 0, W, H, out); a.dispose(); b.dispose(); m.dispose(); return out;
 }
+// an L-shaped floor or ceiling has map points beyond its walls, out in the daylight; those are filled from inside instead
+const within = (c, x, y) => { if (!c.rings) return true; let t = false; for (const r of c.rings) for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [a, b] = r[i], [d, e] = r[j]; if (b > y !== e > y && x < (d - a) * (y - b) / (e - b) + a) t = !t; } return t; };
 window.bakeVariant = async (v, spp) => {
   const t0 = performance.now(), { w, h } = kit.atlas, nA = w * h, bs = [...kit.buckets.values()], total = bs.reduce((s, b) => s + b.pos.length / 3, 0), A = nA + total, P = new Float32Array(A * 4), N = new Float32Array(A * 4), inner = new Uint8Array(A);
-  kit.charts.forEach((c) => { if (!on(c.layer, v)) return; for (let j = 0; j < c.ch; j++) for (let i = 0; i < c.cw; i++) { const s = Math.min(Math.max(i / (c.cw - 1) * c.w, 0.004), c.w - 0.004), t = Math.min(Math.max(j / (c.ch - 1) * c.h, 0.004), c.h - 0.004), q = ((c.y + j) * w + c.x + i) * 4; p.copy(c.p0).addScaledVector(c.eU, s).addScaledVector(c.eV, t); P.set([p.x, p.y, p.z, 1], q); N.set([c.n.x, c.n.y, c.n.z, 0], q); } });
+  kit.charts.forEach((c) => { if (!on(c.layer, v)) return; for (let j = 0; j < c.ch; j++) for (let i = 0; i < c.cw; i++) { const s = Math.min(Math.max(i / (c.cw - 1) * c.w, 0.004), c.w - 0.004), t = Math.min(Math.max(j / (c.ch - 1) * c.h, 0.004), c.h - 0.004), q = ((c.y + j) * w + c.x + i) * 4; p.copy(c.p0).addScaledVector(c.eU, s).addScaledVector(c.eV, t); P.set([p.x, p.y, p.z, within(c, s, t) ? 1 : 0], q); N.set([c.n.x, c.n.y, c.n.z, 0], q); } });
   let at = nA; for (const b of bs) for (let i = 0; i < b.pos.length / 3; i++, at++) { if (b.kind !== 'vx' || !on(b.layer, v)) continue; world(b, i); P.set([p.x, p.y, p.z, 1], at * 4); N.set([n.x, n.y, n.z, 0], at * 4); inner[at] = b.inner[i]; }
   const acc = await trace(P, N, occluders(v, false), v, spp);
   const ids = []; for (let i = nA; i < A; i++) if (inner[i]) ids.push(i);

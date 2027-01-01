@@ -71,7 +71,8 @@ export function buildShell(k, FLAT) {
           inS.filter((q) => q.z0 > 0).map((q) => [[q.a - a, q.z0], [q.b - a, q.z0], [q.b - a, q.z1], [q.a - a, q.z1]].map(sc)), { uv: (s, t) => [s + a * M, t] });
         // skirting between doors
         const sk = SKIRT[room.id] === undefined ? 'tileSkirt' : SKIRT[room.id];
-        if (sk) { let s0 = a; for (const q of [...doors, { a: b, b }]) { const fr = q.o && /door|sliding/.test(q.o.type) ? 2 : 0; if (q.a - fr - s0 > 0.5) F.box(sk, s0, q.a - fr, -0.3, 4, -0.4, 0, { skip: 'KB', seg: 20 }); s0 = q.b + fr; } }
+        const tip = F.p(e.len + 0.2, 0, -0.2), jut = FLAT.helpers.pointInPoly(tip.x / M, tip.z / M, room.polygon); // the wall ends at a corner that points into the room: run the skirting round it
+        if (sk) { let s0 = a; for (const q of [...doors, { a: b, b }]) { const fr = q.o && /door|sliding/.test(q.o.type) ? 2 : 0; if (q.a - fr - s0 > 0.5) F.box(sk, s0, q.a - fr + (!q.o && b > e.len - 0.1 && jut ? 0.4 : 0), -0.3, 4, -0.4, 0, { skip: 'KB', seg: 20 }); s0 = q.b + fr; } }
       }
     }
   }

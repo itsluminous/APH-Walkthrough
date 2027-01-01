@@ -41,6 +41,7 @@ export class Kit {
     hs.forEach((q) => { if (THREE.ShapeUtils.area(q) > 0) q.reverse(); });
     const tris = THREE.ShapeUtils.triangulateShape(c, hs), all = [...c, ...hs.flat()], base = b.pos.length / 3;
     const ch = this.chart(p0, eU, eV, w, h, n, o);
+    this.charts[ch].rings = [c, ...hs].map((q) => q.map((v) => [v.x, v.y])); // the chart is the bounding box: the baker must skip what lies outside the shape
     for (const q of all) {
       const p = p0.clone().addScaledVector(eU, q.x).addScaledVector(eV, q.y);
       this.vert(b, p, n, o.uv ? o.uv(q.x, q.y, p) : [q.x, q.y], o); b.uv1.push(q.x / w, q.y / h); b.chartOf.push(ch);
