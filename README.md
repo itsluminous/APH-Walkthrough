@@ -25,7 +25,7 @@ colours need `npm run bake` before pushing; the workflow does not bake the light
 | Look | mouse (or click and drag) | drag with the right thumb |
 | Open doors, cupboards, drawers | click or `E` | tap |
 | Duck to look under things | `X` | Duck |
-| Fly under the ceiling, and land on the nearest free floor | `Y` | Fly / Land |
+| Fly above the flat with the roof off, and land on the nearest free floor | `Y` | Fly / Land |
 | Zoom | scroll, or pinch on a trackpad | pinch |
 | Proposed / Current design | `P` | Options |
 | Interior / Furniture / Dimensions / Labels / Night / Units | `I` `F` `T` `L` `N` `U` | Options |

@@ -14,7 +14,7 @@ import { VIEWS } from './views.js';
 import { workOf } from '../data/materials.js';
 import { layerOn, layerOf } from '../data/layers.js';
 
-const BASE = import.meta.env.BASE_URL, REACH = 4.5, ZMAX = 4, H = FLAT.meta.ceilingHeight.value;
+const BASE = import.meta.env.BASE_URL, REACH = 4.5, ZMAX = 4, CUT = 108.5 * M, H = FLAT.meta.ceilingHeight.value;
 export class Walkthrough {
   constructor(el, state, hooks) { this.el = el; this.state = { ...state }; this.hooks = hooks; }
   async init() {
@@ -41,7 +41,7 @@ export class Walkthrough {
     // solid roof that only the sun sees, so no light leaks along the ceiling line
     const roof = new THREE.Mesh(new THREE.BoxGeometry(440 * M, 0.3, 574 * M), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide })); roof.position.set(220 * M, (H + 0.1) * M + 0.15, 287 * M); roof.castShadow = true; this.scene.add(roof); this.roof = roof;
     // invisible boxes for clicking on doors and shutters
-    this.hit = k.proxies.map((p) => { const m = new THREE.Mesh(new THREE.BoxGeometry(...p.size.map((s) => Math.max(s, 0.03)))); m.userData = { part: p.part, base: p.m }; m.matrixAutoUpdate = false; return m; }); this.ray = new THREE.Raycaster(); this.ray.far = REACH; this.wallHit = this.meshes.filter((m) => m.userData.kind === 'lm' && !m.material.transparent);
+    this.hit = k.proxies.map((p) => { const m = new THREE.Mesh(new THREE.BoxGeometry(...p.size.map((s) => Math.max(s, 0.03)))); m.userData = { part: p.part, base: p.m }; m.matrixAutoUpdate = false; return m; }); this.ray = new THREE.Raycaster(); this.ray.far = this.reach; this.wallHit = this.meshes.filter((m) => m.userData.kind === 'lm' && !m.material.transparent);
     // boxes for asking what a piece of interior work is made of, and an outline for the chosen one
     this.works = FLAT.furniture.filter((it) => workOf(it.id)).map((it) => { const [x0, y0, x1, y1] = it.bbox, m = new THREE.Mesh(new THREE.BoxGeometry(Math.max(x1 - x0, 1.2) * M, it.h * M, Math.max(y1 - y0, 1.2) * M)); m.position.set(it.x * M, (it.elevation + it.h / 2) * M, it.y * M); m.updateMatrixWorld(); m.userData = it; return m; });
     this.solid = this.solidLayers();
@@ -57,8 +57,9 @@ export class Walkthrough {
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(idx); return { layer, bvh: new MeshBVH(g) };
     });
   }
-  blocked(d) { return this.solid.some((s) => this.layerOn(s.layer) && s.bvh.raycastFirst(this.ray.ray, THREE.DoubleSide, 0, d - 0.06)); }
-  pickWork(ndc) { this.ray.setFromCamera(ndc || new THREE.Vector2(), this.cam); this.ray.far = 9; const h = this.ray.intersectObjects(this.works.filter((m) => this.layerOn(layerOf(m.userData))), false)[0]; this.ray.far = REACH; return !h || this.blocked(h.distance) ? null : workOf(h.object.userData.id); }
+  get reach() { return this.overview ? 12 : REACH; }
+  blocked(d) { const { origin: o, direction: v } = this.ray.ray, from = this.overview && v.y < 0 ? Math.max(0, (o.y - CUT) / -v.y) : 0; return this.solid.some((s) => this.layerOn(s.layer) && s.bvh.raycastFirst(this.ray.ray, THREE.DoubleSide, from, d - 0.06)); } // with the roof off, what was up there blocks nothing
+  pickWork(ndc) { this.ray.setFromCamera(ndc || new THREE.Vector2(), this.cam); this.ray.far = 9; const h = this.ray.intersectObjects(this.works.filter((m) => this.layerOn(layerOf(m.userData))), false)[0]; this.ray.far = this.reach; return !h || this.blocked(h.distance) ? null : workOf(h.object.userData.id); }
   mark(work) { for (const l of this.marks.children) l.geometry.dispose(); this.marks.clear(); this.marked = work; if (!work) return; for (const m of this.works) if (work.items.includes(m.userData.id)) { const l = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), this.markMat); l.position.copy(m.position); l.scale.setScalar(1.004); l.renderOrder = 30; this.marks.add(l); } }
   face(work) { // stand in the work's room and turn towards it
     if (work.room !== this.room) { this.goto(work.room); this.step(0); } const b = new THREE.Box3(); for (const m of this.works) if (work.items.includes(m.userData.id)) b.expandByObject(m); if (b.isEmpty()) return; const c = b.getCenter(new THREE.Vector3()), p = this.player, d = Math.hypot(c.x - p.x, c.z - p.z), dy = c.y - this.cam.position.y; let yaw = Math.atan2(-(c.x - p.x), -(c.z - p.z)); yaw += Math.round((p.ty - yaw) / (2 * Math.PI)) * 2 * Math.PI; p.ty = yaw; p.tp = Math.max(-0.7, Math.min(0.5, Math.atan2(dy, Math.max(d, 0.5)) * 0.8));
@@ -68,8 +69,8 @@ export class Walkthrough {
   async applyVariant() {
     const s = this.state, name = lightName(s.night, s.interior, s.furniture, s.proposed), tok = this.tok = Symbol(); this.lights ??= new Map(); let L = this.lights.get(name);
     if (!L) { try { L = await loadLight(`${BASE}assets/light/${name}`, this.kit); this.lights.set(name, L); if (this.lights.size > 3) { const k0 = this.lights.keys().next().value; this.lights.get(k0).map.dispose(); this.lights.delete(k0); } } catch (e) { console.error(e); this.hooks.error?.('Lighting data could not be loaded. Check the connection and reload.'); } }
-    if (tok !== this.tok) return; if (!L) { for (const m of this.meshes) m.visible = this.layerOn(m.userData.layer); return; } const seen = new Set();
-    for (const m of this.meshes) { const u = m.userData; m.visible = this.layerOn(u.layer); if (u.kind === 'lm') { const mm = m.material; if (!mm.lightMap) mm.needsUpdate = true; mm.lightMap = L.map; seen.add(mm); } else if (m.visible) { const a = m.geometry.attributes.aLight; a.array.set(L.verts.subarray(u.at * 3, (u.at + u.cnt) * 3)); a.needsUpdate = true; } }
+    if (tok !== this.tok) return; if (!L) { for (const m of this.meshes) m.visible = this.shown(m); return; } const seen = new Set();
+    for (const m of this.meshes) { const u = m.userData; m.visible = this.shown(m); if (u.kind === 'lm') { const mm = m.material; if (!mm.lightMap) mm.needsUpdate = true; mm.lightMap = L.map; seen.add(mm); } else if (m.visible) { const a = m.geometry.attributes.aLight; a.array.set(L.verts.subarray(u.at * 3, (u.at + u.cnt) * 3)); a.needsUpdate = true; } }
     this.sky.material.uniforms.night.value = s.night ? 1 : 0; this.sun.intensity = s.night ? 0 : 1.9; this.mats.u.uLamp.value = s.night ? 1 : 0.12; this.renderer.shadowMap.needsUpdate = true; if (this.clock) this.captureRooms(); this.fade = 0;
   }
   captureRooms() { // small reflection cube per room, prefiltered
@@ -147,10 +148,12 @@ export class Walkthrough {
   setDuck(on) { if (this.player.fly) return; this.player.duck = !!on; this.hooks.duck?.(this.player.duck); }
   toggle(i) { this.goal[i] = this.goal[i] > 0.5 ? 0 : 1; }
   goto(id) { const v = VIEWS[id]; if (!v) return; const q = this.state.furniture || this.state.interior || !v.bare ? v.at : v.bare; this.setZoom(1); const air = this.player.fly && !this.player.down; if (this.player.fly && !air) this.setFly(false, true); this.player.place(...q); if (air) this.player.setFly(true); else this.player.settle(); this.player.apply(); this.fade = 0; }
-  setOverview(on) { this.overview = on; this.roof.visible = !on; for (const m of this.meshes) m.visible = this.layerOn(m.userData.layer) && !(on && m.userData.mat === 'ceiling') && !(on && /lamp|led/.test(m.userData.mat)); this.renderer.shadowMap.needsUpdate = true; }
+  // roof off: no ceilings or ceiling lamps (everything white plastic above CUT is a lamp body), wall tops closed. The sun still meets a roof, so the light stays as it is indoors.
+  shown(m) { const u = m.userData; return this.layerOn(u.layer) && !(this.overview && /^(ceiling|lamp|led)$/.test(u.mat)); }
+  setOverview(on) { if (!!on === !!this.overview) return; this.overview = !!on; this.ray.far = this.reach; const cut = on ? [this.cut ??= new THREE.Plane(new THREE.Vector3(0, -1, 0), CUT)] : null; this.renderer.localClippingEnabled = true; for (const m of this.meshes) { m.visible = this.shown(m); if (m.userData.mat === 'upvc' && !!m.material.clippingPlanes !== !!cut) { m.material.clippingPlanes = cut; m.material.needsUpdate = true; } } }
   async set(state) { const o = this.state, v = ['night', 'interior', 'furniture', 'proposed'].some((k) => o[k] !== state[k]); Object.assign(this.state, state); this.notes?.update(this.state); this.aimed = undefined; if (!this.state.dimensions) this.hooks.size?.(null); if (state.room) this.goto(state.room); if (v && this.clock) { await this.applyVariant();this.player.settle(); } }
   step(dt) {
-    let mv = false; for (let i = 1; i < this.t.length; i++) if (this.t[i] !== this.goal[i]) { const s = dt / 0.62; this.t[i] = this.goal[i] > this.t[i] ? Math.min(this.goal[i], this.t[i] + s) : Math.max(this.goal[i], this.t[i] - s); this.setPart(i); mv = true; } if (mv && !this.state.night) this.renderer.shadowMap.needsUpdate = true; if (this.active) this.player.update(dt); this.cam.updateMatrixWorld(); (this.frustum ??= new THREE.Frustum()).setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.cam.projectionMatrix, this.cam.matrixWorldInverse));
+    let mv = false; for (let i = 1; i < this.t.length; i++) if (this.t[i] !== this.goal[i]) { const s = dt / 0.62; this.t[i] = this.goal[i] > this.t[i] ? Math.min(this.goal[i], this.t[i] + s) : Math.max(this.goal[i], this.t[i] - s); this.setPart(i); mv = true; } if (mv && !this.state.night) this.renderer.shadowMap.needsUpdate = true; if (this.active) { this.player.update(dt); this.setOverview(this.player.above); } this.cam.updateMatrixWorld(); (this.frustum ??= new THREE.Frustum()).setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.cam.projectionMatrix, this.cam.matrixWorldInverse));
     const [x, y, h] = this.player.plan; const rm = FLAT.rooms.find((q) => !q.exterior && FLAT.helpers.pointInPoly(x, y, q.polygon)); if (rm && rm.id !== this.room) { this.room = rm.id; this.notes.setRoom(rm.id); this.hooks.room?.(rm.id); } this.hooks.pos?.(x, y, h);
   }
   frame(t) {
@@ -159,7 +162,7 @@ export class Walkthrough {
     if (this.active && !document.hidden && raw < 400) { this.ema = (this.ema ?? 16) * 0.96 + raw * 0.04; this.slow = this.ema > 27 ? (this.slow || 0) + 1 : 0; if (this.slow > 90 && this.quality > 0) { this.quality--; this.slow = 0; this.ema = 16; this.resize(); } }
   }
   measure() { // sizes of whatever is close by, and the full card for what is in the middle of the view
-    const walls = this.wallHit.filter((m) => m.visible), clear = (v) => { const o = this.cam.position, d = v.distanceTo(o); this.ray.set(o, v.clone().sub(o).normalize()); this.ray.far = 9; const h = this.ray.intersectObjects(walls, false)[0]; this.ray.far = REACH; return !h || h.distance > d - 0.08; };
+    const walls = this.wallHit.filter((m) => m.visible), clear = (v) => { const o = this.cam.position, d = v.distanceTo(o); this.ray.set(o, v.clone().sub(o).normalize()); this.ray.far = 9; const h = this.ray.intersectObjects(walls, false)[0]; this.ray.far = this.reach; return !h || h.distance > d - 0.08; };
     const [x, y] = this.player.plan, it = this.notes.near({ cam: this.cam, x, y, room: this.room, w: this.el.clientWidth, h: this.el.clientHeight, on: (l) => this.layerOn(l), clear, max: this.touch ? 3 : 5 }); const k = it ? it.id + this.state.unit : null; if (k !== this.aimed) { this.aimed = k; this.hooks.size?.(it); }
   }
   draw() { const r = this.renderer; r.info.reset(); if (this.frustum) this.renderReflections(); r.render(this.scene, this.cam); }
